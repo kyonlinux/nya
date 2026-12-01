@@ -1,83 +1,86 @@
+// resolve.c — the cat decides what goes in the transaction.
+// dependencies, provides, conflicts, replacements, recursive removal. this is the brain.
+
 #include "nya.h"
 
-static void provmap_free(hmap *m) {
+static void free_prov_map(meow_map *m) {
 	if (!m) return;
 	int i;
 	for (i = 0; i < m->n; i++) {
-		hnode *node = m->buckets[i];
+		meow_map_node *node = m->buckets[i];
 		while (node) {
-			strs_free((strs *)node->v);
+			meow_list_free((meow_list *)node->v);
 			free(node->v);
 			node = node->next;
 		}
 	}
-	hmap_free(m);
+	meow_map_free(m);
 }
 
-static void provmap_put(hmap **m, const char *key, const char *pkgname) {
+static void put_prov_map(meow_map **m, const char *key, const char *pkgname) {
 	if (!key || !key[0]) return;
-	if (!*m) *m = hmap_new(1 << 10);
-	strs *l = hmap_get(*m, key);
+	if (!*m) *m = new_meow_map(1 << 10);
+	meow_list *l = meow_map_get(*m, key);
 	if (!l) {
-		l = xcalloc(1, sizeof *l);
-		hmap_put(*m, key, l);
+		l = gimme_zeroed_mem(1, sizeof *l);
+		meow_map_put(*m, key, l);
 	}
-	if (!strs_has(l, pkgname)) strs_add(l, pkgname);
+	if (!meow_list_has(l, pkgname)) meow_list_add(l, pkgname);
 }
 
-static void txn_index_pkg(hmap **names, hmap **provs, pkg *p) {
+static void index_txn_pkg(meow_map **names, meow_map **provs, pkg *p) {
 	int j;
 	if (!p->name) return;
-	if (!*names) *names = hmap_new(1 << 10);
-	if (!hmap_has(*names, p->name)) hmap_put(*names, p->name, p);
+	if (!*names) *names = new_meow_map(1 << 10);
+	if (!meow_map_has(*names, p->name)) meow_map_put(*names, p->name, p);
 	for (j = 0; j < p->provides.n; j++) {
 		char nm[512];
-		db_prov_key(p->provides.v[j], nm, sizeof nm);
-		provmap_put(provs, nm, p->name);
+		prov_key(p->provides.v[j], nm, sizeof nm);
+		put_prov_map(provs, nm, p->name);
 	}
 }
 
-void txn_init(txn *t, config *c) {
+void start_txn_thing(meow_txn *t, config *c) {
 	memset(t, 0, sizeof *t);
 	t->c = c;
 }
 
-void txn_free(txn *t) {
+void free_txn_thing(meow_txn *t) {
 	free(t->add);
 	free(t->rm);
-	hmap_free(t->add_name);
-	provmap_free(t->add_prov);
-	hmap_free(t->rm_name);
-	provmap_free(t->rm_prov);
+	meow_map_free(t->add_name);
+	free_prov_map(t->add_prov);
+	meow_map_free(t->rm_name);
+	free_prov_map(t->rm_prov);
 	memset(t, 0, sizeof *t);
 }
 
-void txn_add_add(txn *t, pkg *p) {
+void txn_add_thing(meow_txn *t, pkg *p) {
 	if (p->name) {
-		if (t->add_name && hmap_has(t->add_name, p->name)) return;
+		if (t->add_name && meow_map_has(t->add_name, p->name)) return;
 	} else {
 		int i;
 		for (i = 0; i < t->nadd; i++) {
 			if (t->add[i] == p) return;
 		}
 	}
-	t->add = xrealloc(t->add, (t->nadd + 1) * sizeof(pkg *));
+	t->add = grow_mem(t->add, (t->nadd + 1) * sizeof(pkg *));
 	t->add[t->nadd++] = p;
-	txn_index_pkg(&t->add_name, &t->add_prov, p);
+	index_txn_pkg(&t->add_name, &t->add_prov, p);
 }
 
-void txn_add_rm(txn *t, pkg *p) {
+void txn_rm_thing(meow_txn *t, pkg *p) {
 	int i;
 	for (i = 0; i < t->nrm; i++) {
 		if (t->rm[i] == p) return;
 	}
-	t->rm = xrealloc(t->rm, (t->nrm + 1) * sizeof(pkg *));
+	t->rm = grow_mem(t->rm, (t->nrm + 1) * sizeof(pkg *));
 	t->rm[t->nrm++] = p;
-	txn_index_pkg(&t->rm_name, &t->rm_prov, p);
+	index_txn_pkg(&t->rm_name, &t->rm_prov, p);
 }
 
-static int in_rm(txn *t, const char *name) {
-	if (t->rm_name) return hmap_has(t->rm_name, name);
+static int in_rm(meow_txn *t, const char *name) {
+	if (t->rm_name) return meow_map_has(t->rm_name, name);
 	int i;
 	for (i = 0; i < t->nrm; i++) {
 		if (t->rm[i]->name && strcmp(t->rm[i]->name, name) == 0) return 1;
@@ -85,8 +88,8 @@ static int in_rm(txn *t, const char *name) {
 	return 0;
 }
 
-static int in_add(txn *t, const char *name) {
-	if (t->add_name) return hmap_has(t->add_name, name);
+static int in_add(meow_txn *t, const char *name) {
+	if (t->add_name) return meow_map_has(t->add_name, name);
 	int i;
 	for (i = 0; i < t->nadd; i++) {
 		if (t->add[i]->name && strcmp(t->add[i]->name, name) == 0) return 1;
@@ -94,85 +97,86 @@ static int in_add(txn *t, const char *name) {
 	return 0;
 }
 
-static int installed_matches(txn *t, const depspec *dep) {
-	pkg *p = db_find_local(dep->name);
-	if (p && !in_rm(t, p->name) && pkg_matches_dep(p, dep)) return 1;
-	strs *provs = db_local_providers(dep->name);
+static int installed_thing_matches(meow_txn *t, const dep_thing *dep) {
+	pkg *p = find_local_pkg(dep->name);
+	if (p && !in_rm(t, p->name) && meowpkg_matches_dep(p, dep)) return 1;
+	meow_list *provs = local_providers(dep->name);
 	if (provs) {
 		int i;
 		for (i = 0; i < provs->n; i++) {
-			pkg *q = db_find_local(provs->v[i]);
+			pkg *q = find_local_pkg(provs->v[i]);
 			if (!q || in_rm(t, q->name)) continue;
-			if (pkg_matches_dep(q, dep)) return 1;
+			if (meowpkg_matches_dep(q, dep)) return 1;
 		}
 		return 0;
 	}
 	int i;
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *l = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *l = g_installed_pkgs[i];
 		if (in_rm(t, l->name)) continue;
-		if (pkg_matches_dep(l, dep)) return 1;
+		if (meowpkg_matches_dep(l, dep)) return 1;
 	}
 	return 0;
 }
 
-static int list_matches(hmap *names, hmap *provs, const depspec *dep) {
+static int list_thing_matches(meow_map *names, meow_map *provs, const dep_thing *dep) {
 	if (!names) return 0;
-	pkg *p = hmap_get(names, dep->name);
-	if (p && pkg_matches_dep(p, dep)) return 1;
+	pkg *p = meow_map_get(names, dep->name);
+	if (p && meowpkg_matches_dep(p, dep)) return 1;
 	if (provs) {
-		strs *l = hmap_get(provs, dep->name);
+		meow_list *l = meow_map_get(provs, dep->name);
 		if (l) {
 			int i;
 			for (i = 0; i < l->n; i++) {
-				pkg *q = hmap_get(names, l->v[i]);
-				if (q && pkg_matches_dep(q, dep)) return 1;
+				pkg *q = meow_map_get(names, l->v[i]);
+				if (q && meowpkg_matches_dep(q, dep)) return 1;
 			}
 		}
 	}
 	return 0;
 }
 
-static int add_matches(txn *t, const depspec *dep) {
-	return list_matches(t->add_name, t->add_prov, dep);
+static int add_thing_matches(meow_txn *t, const dep_thing *dep) {
+	return list_thing_matches(t->add_name, t->add_prov, dep);
 }
 
-static int rm_matches(txn *t, const depspec *dep) {
-	return list_matches(t->rm_name, t->rm_prov, dep);
+static int rm_thing_matches(meow_txn *t, const dep_thing *dep) {
+	return list_thing_matches(t->rm_name, t->rm_prov, dep);
 }
 
-static pkg *sync_provider_versioned(const char *name, const depspec *dep);
+static pkg *find_sync_provider_versioned(const char *name, const dep_thing *dep);
 
-static pkg *sync_provider(const depspec *dep) {
+// exact name first, then versioned, then provides. dependency detective mode.
+static pkg *find_sync_provider(const dep_thing *dep) {
 	/* Prefer the exact package name, but honour version constraints.  The
 	 * sync DB may contain several versions of a package (e.g. extra and an
 	 * overlay repo), and blindly returning the first one can pull in a
 	 * version that does not satisfy a pinned dependency. */
-	pkg *exact = db_find_sync(dep->name);
-	if (exact && pkg_matches_dep(exact, dep)) return exact;
-	pkg *versioned = sync_provider_versioned(dep->name, dep);
+	pkg *exact = find_sync_pkg(dep->name);
+	if (exact && meowpkg_matches_dep(exact, dep)) return exact;
+	pkg *versioned = find_sync_provider_versioned(dep->name, dep);
 	if (versioned) return versioned;
-	strs *provs = db_sync_providers(dep->name);
+	meow_list *provs = sync_providers(dep->name);
 	if (provs) {
 		int i;
 		for (i = 0; i < provs->n; i++) {
-			pkg *q = db_find_sync(provs->v[i]);
-			if (q && pkg_matches_dep(q, dep)) return q;
+			pkg *q = find_sync_pkg(provs->v[i]);
+			if (q && meowpkg_matches_dep(q, dep)) return q;
 		}
 	}
 	int i;
-	for (i = 0; i < g_nsync; i++) {
-		if (pkg_matches_dep(g_sync[i], dep)) return g_sync[i];
+	for (i = 0; i < g_n_repo_pkgs; i++) {
+		if (meowpkg_matches_dep(g_repo_pkgs[i], dep)) return g_repo_pkgs[i];
 	}
 	return NULL;
 }
 
-static pkg *sync_provider_versioned(const char *name, const depspec *dep) {
+static pkg *find_sync_provider_versioned(const char *name, const dep_thing *dep) {
 	int i;
-	for (i = 0; i < g_nsync; i++) {
-		pkg *p = g_sync[i];
+	for (i = 0; i < g_n_repo_pkgs; i++) {
+		pkg *p = g_repo_pkgs[i];
 		if (p->name && strcmp(p->name, name) == 0) {
-			if (depspec_matches(dep, p->name, p->version)) return p;
+			if (dep_thing_matches(dep, p->name, p->version)) return p;
 		}
 	}
 	return NULL;
@@ -201,58 +205,59 @@ static int is_holdpkg(config *c, const char *name) {
 }
 
 static int looks_like_file(const char *s) {
-	if (s[0] == '/' || startswith(s, "./") || startswith(s, "file://") ||
-	    startswith(s, "http://") || startswith(s, "https://"))
+	if (s[0] == '/' || begins_with(s, "./") || begins_with(s, "file://") ||
+	    begins_with(s, "http://") || begins_with(s, "https://"))
 		return 1;
-	if (endswith(s, ".pkg.tar.zst") || endswith(s, ".pkg.tar.xz") ||
-	    endswith(s, ".pkg.tar.gz") || endswith(s, ".pkg.tar"))
+	if (ends_with(s, ".pkg.tar.zst") || ends_with(s, ".pkg.tar.xz") ||
+	    ends_with(s, ".pkg.tar.gz") || ends_with(s, ".pkg.tar"))
 		return 1;
 	return 0;
 }
 
-static int group_members(config *c, const char *group, strs *out) {
+static int group_members(config *c, const char *group, meow_list *out) {
 	(void)c;
 	int i;
-	for (i = 0; i < g_nsync; i++) {
+	for (i = 0; i < g_n_repo_pkgs; i++) {
 		int j;
-		for (j = 0; j < g_sync[i]->groups.n; j++) {
-			if (strcmp(g_sync[i]->groups.v[j], group) == 0) {
-				if (!strs_has(out, g_sync[i]->name)) strs_add(out, g_sync[i]->name);
+		for (j = 0; j < g_repo_pkgs[i]->groups.n; j++) {
+			if (strcmp(g_repo_pkgs[i]->groups.v[j], group) == 0) {
+				if (!meow_list_has(out, g_repo_pkgs[i]->name)) meow_list_add(out, g_repo_pkgs[i]->name);
 			}
 		}
 	}
 	return out->n;
 }
 
-static int local_group_members(const char *group, strs *out) {
+static int local_group_members(const char *group, meow_list *out) {
 	int i;
-	for (i = 0; i < g_nlocal; i++) {
+	for (i = 0; i < g_n_installed; i++) {
 		int j;
-		for (j = 0; j < g_local[i]->groups.n; j++) {
-			if (strcmp(g_local[i]->groups.v[j], group) == 0) {
-				if (!strs_has(out, g_local[i]->name)) strs_add(out, g_local[i]->name);
+		for (j = 0; j < g_installed_pkgs[i]->groups.n; j++) {
+			if (strcmp(g_installed_pkgs[i]->groups.v[j], group) == 0) {
+				if (!meow_list_has(out, g_installed_pkgs[i]->name)) meow_list_add(out, g_installed_pkgs[i]->name);
 			}
 		}
 	}
 	return out->n;
 }
 
-int txn_build_install(config *c, const char **targets, int ntargets, txn *t, strs *notfound) {
+// worklist time. every new dep gets appended and processed until the list stops growing.
+int plan_install(config *c, const char **targets, int ntargets, meow_txn *t, meow_list *notfound) {
 	int ti;
 	for (ti = 0; ti < ntargets; ti++) {
 		const char *target = targets[ti];
 		if (looks_like_file(target)) {
 			char path[4096];
-			if (startswith(target, "file://")) {
+			if (begins_with(target, "file://")) {
 				snprintf(path, sizeof path, "%s", target + 7);
-			} else if (startswith(target, "http://") || startswith(target, "https://")) {
+			} else if (begins_with(target, "http://") || begins_with(target, "https://")) {
 				if (c->cachedirs.n == 0) {
 					error("no cache directory configured");
 					return -1;
 				}
 				char cdir[4096];
 				snprintf(cdir, sizeof cdir, "%s", c->cachedirs.v[0]);
-				mkdir_p(cdir, 0755);
+				make_dirs_go_brrr(cdir, 0755);
 				char basename[512];
 				char urlbuf[4096];
 				snprintf(urlbuf, sizeof urlbuf, "%s", target);
@@ -263,9 +268,9 @@ int txn_build_install(config *c, const char **targets, int ntargets, txn *t, str
 				if (!base || !*base) base = "downloaded.pkg.tar.zst";
 				snprintf(basename, sizeof basename, "%s", base);
 				snprintf(path, sizeof path, "%s/%s", cdir, basename);
-				if (!is_file(path)) {
+				if (!is_a_file(path)) {
 					msg("downloading %s", target);
-					if (download_url(c, target, path) != 0) {
+					if (download_url_thing(c, target, path) != 0) {
 						unlink(path);
 						return -1;
 					}
@@ -273,15 +278,15 @@ int txn_build_install(config *c, const char **targets, int ntargets, txn *t, str
 			} else {
 				snprintf(path, sizeof path, "%s", target);
 			}
-			pkg *p = pkg_new("local");
-			p->filename = xstrdup(path);
-			if (pkg_scan_archive(c, path, p) != 0) {
-				pkg_free(p);
+			pkg *p = new_meowpkg("local");
+			p->filename = dupe_string(path);
+			if (sniff_pkg_archive(c, path, p) != 0) {
+				free_meowpkg(p);
 				return -1;
 			}
 			p->is_url = 1;
 			if (p->csize == 0) p->csize = 0;
-			txn_add_add(t, p);
+			txn_add_thing(t, p);
 			continue;
 		}
 		const char *repofilter = NULL;
@@ -296,39 +301,39 @@ int txn_build_install(config *c, const char **targets, int ntargets, txn *t, str
 			repofilter = repobuf;
 			name = slash + 1;
 		}
-		depspec dep;
-		depspec_parse(name, &dep);
+		dep_thing dep;
+		parse_dep_thing(name, &dep);
 		pkg *p = NULL;
 		if (dep.mod) {
-			p = sync_provider_versioned(dep.name, &dep);
+			p = find_sync_provider_versioned(dep.name, &dep);
 			if (!p) {
 				error("target not found: %s", target);
-				depspec_free(&dep);
+				free_dep_thing(&dep);
 				return -1;
 			}
 		} else {
-			p = db_find_sync_exact(repofilter, dep.name);
+			p = find_sync_pkg_exact(repofilter, dep.name);
 			if (!p) {
 				int bi;
-				for (bi = 0; bi < g_nsync; bi++) {
-					if (g_sync[bi]->base && strcmp(g_sync[bi]->base, dep.name) == 0 &&
-					    (!repofilter || (g_sync[bi]->repo && strcmp(g_sync[bi]->repo, repofilter) == 0))) {
-						p = g_sync[bi];
+				for (bi = 0; bi < g_n_repo_pkgs; bi++) {
+					if (g_repo_pkgs[bi]->base && strcmp(g_repo_pkgs[bi]->base, dep.name) == 0 &&
+					    (!repofilter || (g_repo_pkgs[bi]->repo && strcmp(g_repo_pkgs[bi]->repo, repofilter) == 0))) {
+						p = g_repo_pkgs[bi];
 						break;
 					}
 				}
 			}
 			if (!p) {
-				strs members;
+				meow_list members;
 				memset(&members, 0, sizeof members);
 				if (group_members(c, dep.name, &members) > 0) {
 					int m;
 					for (m = 0; m < members.n; m++) {
-						pkg *gp = db_find_sync(members.v[m]);
-						if (gp) txn_add_add(t, gp);
+						pkg *gp = find_sync_pkg(members.v[m]);
+						if (gp) txn_add_thing(t, gp);
 					}
-					strs_free(&members);
-					depspec_free(&dep);
+					meow_list_free(&members);
+					free_dep_thing(&dep);
 					continue;
 				}
 
@@ -339,22 +344,22 @@ int txn_build_install(config *c, const char **targets, int ntargets, txn *t, str
 					if (strcmp(src, "repos") == 0) {
 						if (p) { done = 1; break; }
 					} else if (strcmp(src, "hosts") == 0) {
-						if (!done && host_try_install(c, dep.name) == 0) done = 1;
+						if (!done && try_install_host(c, dep.name) == 0) done = 1;
 					} else if (strcmp(src, "aur") == 0) {
-						if (!done && c->aur && aur_build_install(c, dep.name, t) == 0) done = 1;
+						if (!done && c->aur && build_install_aur(c, dep.name, t) == 0) done = 1;
 				} else if (strcmp(src, "nix") == 0) {
-					if (!done && c->nix && nix_install(c, dep.name) == 0) done = 1;
+					if (!done && c->nix && install_nix(c, dep.name) == 0) done = 1;
 					} else if (strcmp(src, "flatpak") == 0) {
-						if (!done && fp_available()) {
-							char *fpname = xstrdup(dep.name);
+						if (!done && flatpak_is_here()) {
+							char *fpname = dupe_string(dep.name);
 							if (fpname[0] == 'o' && fpname[1] == 'r' && fpname[2] == 'g' && !strchr(fpname + 3, '.')) {
 								char *dot = strchr(fpname, '.');
 								if (dot) *dot = '/';
 							}
-							char **fpargs = xcalloc(3, sizeof *fpargs);
+							char **fpargs = gimme_zeroed_mem(3, sizeof *fpargs);
 							fpargs[0] = (char *)"install";
 							fpargs[1] = fpname;
-							if (fp_run(2, fpargs) == 0) {
+							if (run_flatpak(2, fpargs) == 0) {
 								msg("installed %s via flatpak", dep.name);
 								free(fpname);
 								free(fpargs);
@@ -368,65 +373,65 @@ int txn_build_install(config *c, const char **targets, int ntargets, txn *t, str
 					if (done) break;
 				}
 				if (done) {
-					depspec_free(&dep);
+					free_dep_thing(&dep);
 					continue;
 				}
 				if (notfound) {
-					strs_add(notfound, dep.name);
-					depspec_free(&dep);
+					meow_list_add(notfound, dep.name);
+					free_dep_thing(&dep);
 					continue;
 				}
 				error("target not found: %s", target);
-				depspec_free(&dep);
+				free_dep_thing(&dep);
 				return -1;
 			}
 			if (repofilter && strcmp(p->repo, repofilter) != 0) {
 				error("target not found: %s", target);
-				depspec_free(&dep);
+				free_dep_thing(&dep);
 				return -1;
 			}
 		}
-		depspec_free(&dep);
-		txn_add_add(t, p);
+		free_dep_thing(&dep);
+		txn_add_thing(t, p);
 	}
 	int idx = 0;
 	while (idx < t->nadd) {
 		pkg *p = t->add[idx++];
 		int di;
 		for (di = 0; di < p->depends.n; di++) {
-			depspec dep;
-			depspec_parse(p->depends.v[di], &dep);
+			dep_thing dep;
+			parse_dep_thing(p->depends.v[di], &dep);
 			if (dep.mod && strchr(dep.name, ':')) {
 				char *colon = strchr(dep.name, ':');
 				*colon = '\0';
 			}
-			if (installed_matches(t, &dep)) {
-				depspec_free(&dep);
+			if (installed_thing_matches(t, &dep)) {
+				free_dep_thing(&dep);
 				continue;
 			}
-			if (add_matches(t, &dep)) {
-				depspec_free(&dep);
+			if (add_thing_matches(t, &dep)) {
+				free_dep_thing(&dep);
 				continue;
 			}
-			pkg *prov = sync_provider(&dep);
+			pkg *prov = find_sync_provider(&dep);
 			if (!prov) {
 				error("unable to satisfy dependency '%s' required by %s", p->depends.v[di], p->name);
-				depspec_free(&dep);
+				free_dep_thing(&dep);
 				return -1;
 			}
 			if (!in_add(t, prov->name)) {
 				prov->is_dep = 1;
 				prov->reason = 1;
-				txn_add_add(t, prov);
+				txn_add_thing(t, prov);
 			}
-			depspec_free(&dep);
+			free_dep_thing(&dep);
 		}
 	}
 	for (idx = 0; idx < t->nadd; idx++) {
 		pkg *p = t->add[idx];
-		pkg *l = db_find_local(p->name);
+		pkg *l = find_local_pkg(p->name);
 		if (l) {
-			if (vercmp(l->version, p->version) >= 0) {
+			if (version_fight(l->version, p->version) >= 0) {
 				if (p->is_dep) {
 					pkg *tmp = t->add[idx];
 					t->add[idx] = t->add[t->nadd - 1];
@@ -448,111 +453,112 @@ int txn_build_install(config *c, const char **targets, int ntargets, txn *t, str
 	return 0;
 }
 
-static int replaced_by_add(txn *t, pkg *l) {
+static int replaced_by_new_thing(meow_txn *t, pkg *l) {
 	int i;
 	for (i = 0; i < t->nadd; i++) {
 		pkg *a = t->add[i];
 		int j;
 		for (j = 0; j < a->replaces.n; j++) {
-			depspec rd;
-			depspec_parse(a->replaces.v[j], &rd);
-			int m = pkg_matches_dep(l, &rd);
-			depspec_free(&rd);
+			dep_thing meow_reader;
+			parse_dep_thing(a->replaces.v[j], &meow_reader);
+			int m = meowpkg_matches_dep(l, &meow_reader);
+			free_dep_thing(&meow_reader);
 			if (m) return 1;
 		}
 	}
 	return 0;
 }
 
-static int txn_check_conflicts(config *c, txn *t) {
+// if two packages hate each other, somebody gets removed.
+static int check_txn_conflicts(config *c, meow_txn *t) {
 	(void)c;
 	int i, j;
 	for (i = 0; i < t->nadd; i++) {
 		pkg *p = t->add[i];
 		for (j = 0; j < p->conflicts.n; j++) {
-			depspec cd;
-			depspec_parse(p->conflicts.v[j], &cd);
+			dep_thing cd;
+			parse_dep_thing(p->conflicts.v[j], &cd);
 			int k;
-			for (k = 0; k < g_nlocal; k++) {
-				pkg *l = g_local[k];
+			for (k = 0; k < g_n_installed; k++) {
+				pkg *l = g_installed_pkgs[k];
 				if (strcmp(l->name, p->name) == 0) continue;
 				if (in_rm(t, l->name)) continue;
-				if (!pkg_matches_dep(l, &cd)) continue;
-				if (replaced_by_add(t, l)) continue;
+				if (!meowpkg_matches_dep(l, &cd)) continue;
+				if (replaced_by_new_thing(t, l)) continue;
 				if (in_add(t, l->name)) {
 					error("failed to prepare transaction (conflicting packages)");
 					error("%s conflicts with %s", l->name, p->name);
-					depspec_free(&cd);
+					free_dep_thing(&cd);
 					return -1;
 				}
 				/* Pacman offers to remove the conflicting package.  Do the
 				 * same here; the final transaction prompt still applies. */
-				txn_add_rm(t, l);
+				txn_rm_thing(t, l);
 				msg("%sremoving %s due to conflict with %s%s", col_green(), l->name, p->name, col_reset());
 			}
-			depspec_free(&cd);
+			free_dep_thing(&cd);
 		}
 		for (j = 0; j < p->replaces.n; j++) {
-			depspec rd;
-			depspec_parse(p->replaces.v[j], &rd);
+			dep_thing meow_reader;
+			parse_dep_thing(p->replaces.v[j], &meow_reader);
 			int k;
-			for (k = 0; k < g_nlocal; k++) {
-				pkg *l = g_local[k];
+			for (k = 0; k < g_n_installed; k++) {
+				pkg *l = g_installed_pkgs[k];
 				if (strcmp(l->name, p->name) == 0) continue;
 				if (in_rm(t, l->name)) continue;
-				if (pkg_matches_dep(l, &rd)) {
-					txn_add_rm(t, l);
+				if (meowpkg_matches_dep(l, &meow_reader)) {
+					txn_rm_thing(t, l);
 					msg("%sreplacing %s with %s%s", col_green(), l->name, p->name, col_reset());
 				}
 			}
-			depspec_free(&rd);
+			free_dep_thing(&meow_reader);
 		}
 		/* The installed package may declare the conflict in the other
 		 * direction (e.g. nvidia-open-dkms Conflicts nvidia-open). */
 		int k;
-		for (k = 0; k < g_nlocal; k++) {
-			pkg *l = g_local[k];
+		for (k = 0; k < g_n_installed; k++) {
+			pkg *l = g_installed_pkgs[k];
 			if (!l->name || strcmp(l->name, p->name) == 0) continue;
 			if (in_rm(t, l->name) || in_add(t, l->name)) continue;
 			int lc;
 			int conflicting = 0;
 			for (lc = 0; lc < l->conflicts.n && !conflicting; lc++) {
-				depspec cd;
-				depspec_parse(l->conflicts.v[lc], &cd);
-				if (pkg_matches_dep(p, &cd)) conflicting = 1;
-				depspec_free(&cd);
+				dep_thing cd;
+				parse_dep_thing(l->conflicts.v[lc], &cd);
+				if (meowpkg_matches_dep(p, &cd)) conflicting = 1;
+				free_dep_thing(&cd);
 			}
 			if (conflicting) {
-				txn_add_rm(t, l);
+				txn_rm_thing(t, l);
 				msg("%sremoving %s due to conflict with %s%s", col_green(), l->name, p->name, col_reset());
 			}
 		}
 	}
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *l = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *l = g_installed_pkgs[i];
 		if (in_rm(t, l->name)) continue;
 		if (in_add(t, l->name)) continue;
 		int j;
 		for (j = 0; j < l->depends.n; j++) {
-			depspec dep;
-			depspec_parse(l->depends.v[j], &dep);
+			dep_thing dep;
+			parse_dep_thing(l->depends.v[j], &dep);
 			if (dep.mod && strchr(dep.name, ':')) {
 				char *colon = strchr(dep.name, ':');
 				*colon = '\0';
 			}
-			if (rm_matches(t, &dep) && !add_matches(t, &dep)) {
+			if (rm_thing_matches(t, &dep) && !add_thing_matches(t, &dep)) {
 				error("failed to prepare transaction (could not satisfy dependencies)");
 				error("removing %s breaks dependency '%s' required by %s", t->rm[0]->name, l->depends.v[j], l->name);
-				depspec_free(&dep);
+				free_dep_thing(&dep);
 				return -1;
 			}
-			depspec_free(&dep);
+			free_dep_thing(&dep);
 		}
 	}
 	return 0;
 }
 
-int txn_scan_archives(config *c, txn *t) {
+int scan_txn_archives(config *c, meow_txn *t) {
 	int i;
 	for (i = 0; i < t->nadd; i++) {
 		pkg *p = t->add[i];
@@ -561,12 +567,12 @@ int txn_scan_archives(config *c, txn *t) {
 			error("no package file for %s", p->name);
 			return -1;
 		}
-		if (pkg_scan_archive(c, p->filename, p) != 0) return -1;
+		if (sniff_pkg_archive(c, p->filename, p) != 0) return -1;
 	}
 	return 0;
 }
 
-int txn_file_conflicts(config *c, txn *t) {
+int check_file_conflicts(config *c, meow_txn *t) {
 	int i, j;
 	for (i = 0; i < t->nadd; i++) {
 		pkg *p = t->add[i];
@@ -574,10 +580,10 @@ int txn_file_conflicts(config *c, txn *t) {
 			const char *f = p->files.v[j];
 			size_t fl = strlen(f);
 			if (fl > 0 && f[fl - 1] == '/') continue;
-			if (db_file_has_other_owner(f, p->name)) continue;
-			const char *owner = db_owner(f);
+			if (file_has_other_owner(f, p->name)) continue;
+			const char *owner = owner_of_file(f);
 			if (owner && strcmp(owner, p->name) != 0 && !in_rm(t, owner) && !in_add(t, owner)) {
-				if (g_overwrite) continue;
+				if (g_yolo_mode) continue;
 				error("failed to prepare transaction (conflicting files)");
 				error("%s: %s exists in filesystem (owned by %s)", p->name, f, owner);
 				return -1;
@@ -588,7 +594,7 @@ int txn_file_conflicts(config *c, txn *t) {
 				if (owner && strcmp(owner, p->name) == 0) continue;
 				if (owner && in_rm(t, owner)) continue;
 				if (!owner) {
-					if (g_overwrite) continue;
+					if (g_yolo_mode) continue;
 					error("failed to prepare transaction (conflicting files)");
 					error("%s: %s exists in filesystem", p->name, f);
 					return -1;
@@ -599,164 +605,167 @@ int txn_file_conflicts(config *c, txn *t) {
 	return 0;
 }
 
-static void txn_reindex(txn *t) {
-	hmap_free(t->add_name);
-	provmap_free(t->add_prov);
-	hmap_free(t->rm_name);
-	provmap_free(t->rm_prov);
+static void reindex_txn_thing(meow_txn *t) {
+	meow_map_free(t->add_name);
+	free_prov_map(t->add_prov);
+	meow_map_free(t->rm_name);
+	free_prov_map(t->rm_prov);
 	t->add_name = NULL;
 	t->add_prov = NULL;
 	t->rm_name = NULL;
 	t->rm_prov = NULL;
 	int i;
-	for (i = 0; i < t->nadd; i++) txn_index_pkg(&t->add_name, &t->add_prov, t->add[i]);
-	for (i = 0; i < t->nrm; i++) txn_index_pkg(&t->rm_name, &t->rm_prov, t->rm[i]);
+	for (i = 0; i < t->nadd; i++) index_txn_pkg(&t->add_name, &t->add_prov, t->add[i]);
+	for (i = 0; i < t->nrm; i++) index_txn_pkg(&t->rm_name, &t->rm_prov, t->rm[i]);
 }
 
-int txn_prepare(config *c, txn *t) {
+int prepare_txn_thing(config *c, meow_txn *t) {
 	(void)c;
-	txn_reindex(t);
+	reindex_txn_thing(t);
 	int idx = 0;
 	while (idx < t->nadd) {
 		pkg *p = t->add[idx++];
 		int di;
 		for (di = 0; di < p->depends.n; di++) {
-			depspec dep;
-			depspec_parse(p->depends.v[di], &dep);
+			dep_thing dep;
+			parse_dep_thing(p->depends.v[di], &dep);
 			if (dep.mod && strchr(dep.name, ':')) {
 				char *colon = strchr(dep.name, ':');
 				*colon = '\0';
 			}
-			if (installed_matches(t, &dep)) {
-				depspec_free(&dep);
+			if (installed_thing_matches(t, &dep)) {
+				free_dep_thing(&dep);
 				continue;
 			}
-			if (add_matches(t, &dep)) {
-				depspec_free(&dep);
+			if (add_thing_matches(t, &dep)) {
+				free_dep_thing(&dep);
 				continue;
 			}
-			pkg *prov = sync_provider(&dep);
+			pkg *prov = find_sync_provider(&dep);
 			if (!prov) {
 				error("unable to satisfy dependency '%s' required by %s", p->depends.v[di], p->name);
-				depspec_free(&dep);
+				free_dep_thing(&dep);
 				return -1;
 			}
 			if (!in_add(t, prov->name)) {
 				prov->is_dep = 1;
 				prov->reason = 1;
-				txn_add_add(t, prov);
+				txn_add_thing(t, prov);
 			}
-			depspec_free(&dep);
+			free_dep_thing(&dep);
 		}
 	}
-	return txn_check_conflicts(c, t);
+	return check_txn_conflicts(c, t);
 }
 
-int txn_build_upgrade(config *c, txn *t) {
+int plan_upgrade(config *c, meow_txn *t) {
 	int i;
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *l = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *l = g_installed_pkgs[i];
 		if (!l->name) continue;
-		pkg *s = db_find_sync(l->name);
+		pkg *s = find_sync_pkg(l->name);
 		if (!s) continue;
-		if (vercmp(s->version, l->version) <= 0) continue;
+		if (version_fight(s->version, l->version) <= 0) continue;
 		if (is_ignored(c, s)) {
 			warn("%s: ignoring package upgrade (%s => %s)", s->name, l->version, s->version);
 			continue;
 		}
 		if (is_holdpkg(c, s->name)) {
-			if (!yesno("%s-%s: upgrade? ", s->name, s->version)) {
+			if (!ask_yes_no("%s-%s: upgrade? ", s->name, s->version)) {
 				warn("%s: ignoring package upgrade (holdpkg)", s->name);
 				continue;
 			}
 		}
 		s->is_upgrade = 1;
 		s->reason = l->reason;
-		txn_add_add(t, s);
+		txn_add_thing(t, s);
 	}
 	if (t->nadd == 0) return 0;
-	return txn_prepare(c, t);
+	return prepare_txn_thing(c, t);
 }
 
-int required_by_any(config *c, txn *t, pkg *target) {
+// is this package still needed? scan everyone's deps and find out.
+int anyone_need_this(config *c, meow_txn *t, pkg *target) {
 	(void)c;
 	int i, j;
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *l = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *l = g_installed_pkgs[i];
 		if (l == target) continue;
 		if (in_rm(t, l->name)) continue;
 		for (j = 0; j < l->depends.n; j++) {
-			depspec dep;
-			depspec_parse(l->depends.v[j], &dep);
+			dep_thing dep;
+			parse_dep_thing(l->depends.v[j], &dep);
 			if (dep.mod && strchr(dep.name, ':')) {
 				char *colon = strchr(dep.name, ':');
 				*colon = '\0';
 			}
-			int m = pkg_matches_dep(target, &dep);
-			depspec_free(&dep);
+			int m = meowpkg_matches_dep(target, &dep);
+			free_dep_thing(&dep);
 			if (m) return 1;
 		}
 	}
 	return 0;
 }
 
-static int depends_on_rm(txn *t, pkg *l) {
+static int depends_on_rm(meow_txn *t, pkg *l) {
 	int i, j;
 	for (i = 0; i < t->nrm; i++) {
 		for (j = 0; j < l->depends.n; j++) {
-			depspec dep;
-			depspec_parse(l->depends.v[j], &dep);
+			dep_thing dep;
+			parse_dep_thing(l->depends.v[j], &dep);
 			if (dep.mod && strchr(dep.name, ':')) {
 				char *colon = strchr(dep.name, ':');
 				*colon = '\0';
 			}
-			int m = pkg_matches_dep(t->rm[i], &dep);
-			depspec_free(&dep);
+			int m = meowpkg_matches_dep(t->rm[i], &dep);
+			free_dep_thing(&dep);
 			if (m) return 1;
 		}
 	}
 	return 0;
 }
 
-int txn_build_remove(config *c, const char **targets, int ntargets, int recursive, int nosave, int cascade, int unneeded, txn *t, strs *notfound) {
+// -R, -Rs, -Rc, and friends. recursive removal is just "keep deleting until nothing is lonely".
+// blah blah blah blah :3
+int plan_remove(config *c, const char **targets, int ntargets, int recursive, int nosave, int cascade, int unneeded, meow_txn *t, meow_list *notfound) {
 	int i;
 	for (i = 0; i < ntargets; i++) {
 		const char *target = targets[i];
-		pkg *l = db_find_local(target);
+		pkg *l = find_local_pkg(target);
 		if (!l) {
-			strs members;
+			meow_list members;
 			memset(&members, 0, sizeof members);
 			if (local_group_members(target, &members) > 0) {
 				int m;
 				for (m = 0; m < members.n; m++) {
-					pkg *gp = db_find_local(members.v[m]);
-					if (gp) txn_add_rm(t, gp);
+					pkg *gp = find_local_pkg(members.v[m]);
+					if (gp) txn_rm_thing(t, gp);
 				}
-				strs_free(&members);
+				meow_list_free(&members);
 				continue;
 			}				if (notfound) {
-					strs_add(notfound, target);
+					meow_list_add(notfound, target);
 					continue;
 				}
 				error("target not found: %s", target);
 				return -1;
 			}
-			if (unneeded && required_by_any(c, t, l)) {
+			if (unneeded && anyone_need_this(c, t, l)) {
 			warn("%s: skipping, required by other packages", l->name);
 			continue;
 		}
-		txn_add_rm(t, l);
+		txn_rm_thing(t, l);
 	}
 	if (recursive) {
 		int changed = 1;
 		while (changed) {
 			changed = 0;
-			for (i = 0; i < g_nlocal; i++) {
-				pkg *l = g_local[i];
+			for (i = 0; i < g_n_installed; i++) {
+				pkg *l = g_installed_pkgs[i];
 				if (in_rm(t, l->name)) continue;
 				if (l->reason != 1) continue;
-				if (!required_by_any(c, t, l)) {
-					txn_add_rm(t, l);
+				if (!anyone_need_this(c, t, l)) {
+					txn_rm_thing(t, l);
 					changed = 1;
 				}
 			}
@@ -766,18 +775,18 @@ int txn_build_remove(config *c, const char **targets, int ntargets, int recursiv
 		int changed = 1;
 		while (changed) {
 			changed = 0;
-			for (i = 0; i < g_nlocal; i++) {
-				pkg *l = g_local[i];
+			for (i = 0; i < g_n_installed; i++) {
+				pkg *l = g_installed_pkgs[i];
 				if (in_rm(t, l->name)) continue;
 				if (depends_on_rm(t, l)) {
-					txn_add_rm(t, l);
+					txn_rm_thing(t, l);
 					changed = 1;
 				}
 			}
 		}
 	}
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *l = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *l = g_installed_pkgs[i];
 		if (in_rm(t, l->name)) continue;
 		if (depends_on_rm(t, l)) {
 			error("failed to prepare transaction (could not satisfy dependencies)");

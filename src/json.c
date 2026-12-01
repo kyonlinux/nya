@@ -1,3 +1,6 @@
+// json.c — a tiny recursive-descent JSON parser, mostly for the AUR and nix.
+// linking a whole json library for "give me the results" felt rude.
+
 #include "nya.h"
 
 typedef struct {
@@ -10,17 +13,18 @@ static void j_ws(jp *j) {
 }
 
 static json *j_new(int type) {
-	json *n = xcalloc(1, sizeof *n);
+	json *n = gimme_zeroed_mem(1, sizeof *n);
 	n->type = type;
 	return n;
 }
 
 static json *j_parse_value(jp *j);
 
+// strings, escapes, and just enough UTF-8 to not embarrass ourselves.
 static char *j_parse_string_raw(jp *j) {
 	if (j->p >= j->end || *j->p != '"') return NULL;
 	j->p++;
-	char *buf = xmalloc(64);
+	char *buf = gimme_mem(64);
 	size_t cap = 64, len = 0;
 	while (j->p < j->end) {
 		unsigned char c = *j->p++;
@@ -74,7 +78,7 @@ static char *j_parse_string_raw(jp *j) {
 		}
 		if (len + 8 >= cap) {
 			cap *= 2;
-			buf = xrealloc(buf, cap);
+			buf = grow_mem(buf, cap);
 		}
 	}
 	buf[len] = '\0';
@@ -93,7 +97,7 @@ static json *j_parse_number(jp *j) {
 	const char *start = j->p;
 	while (j->p < j->end && (isdigit((unsigned char)*j->p) || *j->p == '-' || *j->p == '+' ||
 	                         *j->p == '.' || *j->p == 'e' || *j->p == 'E')) j->p++;
-	char *tmp = xstrndup(start, j->p - start);
+	char *tmp = dupe_string_n(start, j->p - start);
 	json *n = j_new(J_NUM);
 	n->num = atof(tmp);
 	free(tmp);
@@ -167,6 +171,7 @@ static json *j_parse_object(jp *j) {
 	return n;
 }
 
+// tiny json parser because linking a whole json library felt rude.
 static json *j_parse_value(jp *j) {
 	j_ws(j);
 	if (j->p >= j->end) return NULL;
@@ -210,6 +215,7 @@ json *json_parse(const char *s, long len) {
 	return j_parse_value(&j);
 }
 
+// recursive free. json is a tree and we are the lumberjack.
 void json_free(json *j) {
 	if (!j) return;
 	json_free(j->child);

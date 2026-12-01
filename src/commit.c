@@ -1,15 +1,19 @@
+// commit.c — the part that actually touches your filesystem. scary. careful.
+// lock, extract, scriptlets, .pacnew/.pacsave, hooks, and the local database.
+
 #include "nya.h"
 
-static void remove_cached_tarballs(config *c, pkg *p);
+static void yeet_cached_tarballs(config *c, pkg *p);
 
 static int lock_fd = -1;
 static char lock_path[4096];
 
-static int lock_db(config *c) {
+// same db.lck as pacman. one transaction at a time, or chaos.
+static int lock_the_db(config *c) {
 	char p[4096];
 	snprintf(p, sizeof p, "%s/db.lck", c->dbpath);
 	snprintf(lock_path, sizeof lock_path, "%s", p);
-	mkdir_p(c->dbpath, 0755);
+	make_dirs_go_brrr(c->dbpath, 0755);
 	lock_fd = open(p, O_CREAT | O_RDWR, 0644);
 	if (lock_fd < 0) {
 		error("could not lock database: %s", strerror(errno));
@@ -27,7 +31,7 @@ static int lock_db(config *c) {
 	return 0;
 }
 
-static void unlock_db(void) {
+static void unlock_the_db(void) {
 	if (lock_fd >= 0) {
 		flock(lock_fd, LOCK_UN);
 		close(lock_fd);
@@ -39,10 +43,11 @@ static void unlock_db(void) {
 	}
 }
 
-static char *shell_quote(const char *s) {
-	if (!s) return xstrdup("");
+// single-quote everything. the shell is a feral gremlin and must be contained.
+static char *quote_for_shell(const char *s) {
+	if (!s) return dupe_string("");
 	size_t n = strlen(s);
-	char *out = xmalloc(n * 4 + 4);
+	char *out = gimme_mem(n * 4 + 4);
 	char *p = out;
 	*p++ = '\'';
 	while (*s) {
@@ -59,7 +64,7 @@ static char *shell_quote(const char *s) {
 	return out;
 }
 
-static int run_scriptlet(config *c, const char *data, long len, const char *func, const char *a1, const char *a2) {
+static int run_pkg_scriptlet(config *c, const char *data, long len, const char *func, const char *a1, const char *a2) {
 	char scr[] = "/tmp/nya-scr-XXXXXX";
 	int fd = mkstemp(scr);
 	if (fd < 0) return -1;
@@ -81,9 +86,9 @@ static int run_scriptlet(config *c, const char *data, long len, const char *func
 		unlink(scr);
 		return -1;
 	}
-	char *q1 = shell_quote(a1);
-	char *q2 = shell_quote(a2);
-	char *qs = shell_quote(scr);
+	char *q1 = quote_for_shell(a1);
+	char *q2 = quote_for_shell(a2);
+	char *qs = quote_for_shell(scr);
 	char buf[8192];
 	if (a2) snprintf(buf, sizeof buf, "#!/bin/sh\numask 022\n. %s\nif command -v %s >/dev/null 2>&1; then %s %s %s; fi\n", qs, func, func, q1, q2);
 	else if (a1) snprintf(buf, sizeof buf, "#!/bin/sh\numask 022\n. %s\nif command -v %s >/dev/null 2>&1; then %s %s; fi\n", qs, func, func, q1);
@@ -121,7 +126,7 @@ static int run_scriptlet(config *c, const char *data, long len, const char *func
 	return 0;
 }
 
-static void apply_meta(const char *path, tar_entry *e, int owner) {
+static void apply_file_metadata(const char *path, tar_thing *e, int owner) {
 	if (owner) {
 		chown(path, e->uid, e->gid);
 	}
@@ -134,7 +139,7 @@ static void apply_meta(const char *path, tar_entry *e, int owner) {
 	utimensat(AT_FDCWD, path, ts, 0);
 }
 
-static int noupgrade_match(config *c, const char *relpath) {
+static int is_noupgrade_file(config *c, const char *relpath) {
 	int i;
 	for (i = 0; i < c->noupgrade.n; i++) {
 		if (fnmatch(c->noupgrade.v[i], relpath, 0) == 0) return 1;
@@ -142,16 +147,16 @@ static int noupgrade_match(config *c, const char *relpath) {
 	return 0;
 }
 
-static int write_file_from_tar(tar_it *t, tar_entry *e, const char *dest, char *shaout) {
+static int spit_file_from_tar(tar_walker *t, tar_thing *e, const char *dest, char *shaout) {
 	int want_sha = shaout != NULL;
 	char tmpl[4300];
-	int fd = make_temp_near(dest, tmpl, sizeof tmpl);
+	int fd = temp_file_next_to(dest, tmpl, sizeof tmpl);
 	if (fd < 0) {
 		error("could not create temp file for %s: %s", dest, strerror(errno));
 		return -1;
 	}
 	fchmod(fd, e->mode & 0777);
-	sha256_t ctx;
+	hashy_ctx ctx;
 	int have_ctx = 0;
 	char buf[65536];
 	long long remain = e->size;
@@ -161,10 +166,10 @@ static int write_file_from_tar(tar_it *t, tar_entry *e, const char *dest, char *
 		if (got <= 0) break;
 		if (want_sha) {
 			if (!have_ctx) {
-				sha256_init(&ctx);
+				hashy_start(&ctx);
 				have_ctx = 1;
 			}
-			sha256_update(&ctx, buf, got);
+			hashy_feed(&ctx, buf, got);
 		}
 		long off = 0;
 		while (off < got) {
@@ -189,34 +194,35 @@ static int write_file_from_tar(tar_it *t, tar_entry *e, const char *dest, char *
 		return -1;
 	}
 	if (want_sha) {
-		if (!have_ctx) sha256_init(&ctx);
-		sha256_final(&ctx, shaout);
+		if (!have_ctx) hashy_start(&ctx);
+		hashy_finish(&ctx, shaout);
 	}
 	return 0;
 }
 
-static int extract_pkg(config *c, pkg *p, const char *label) {
-	rd *r = rd_open_compressed(p->filename);
+// unpack the tarball. directories first-ish, modes last, atomic files always.
+static int extract_meowpkg(config *c, pkg *p, const char *label) {
+	meow_reader *r = open_any_reader(p->filename);
 	if (!r) {
 		error("could not open package file %s", p->filename);
 		return -1;
 	}
-	strs_free(&p->files);
+	meow_list_free(&p->files);
 	memset(&p->files, 0, sizeof p->files);
-	strs dirs;
+	meow_list dirs;
 	memset(&dirs, 0, sizeof dirs);
-	strs dirmodes;
+	meow_list dirmodes;
 	memset(&dirmodes, 0, sizeof dirmodes);
-	tar_it t;
+	tar_walker t;
 	tar_init(&t, r);
-	tar_entry e;
+	tar_thing e;
 	int owner = geteuid() == 0;
 	int rc = 0;
 	int tty = isatty(fileno(stderr));
 	int bar = tty && p->nfiles > 0;
 	int done = 0;
 	if (bar) {
-		bar_draw(label, 0, p->nfiles);
+		draw_progress_bar(label, 0, p->nfiles);
 	} else {
 		msg("%s", label);
 	}
@@ -234,23 +240,23 @@ static int extract_pkg(config *c, pkg *p, const char *label) {
 		char rooted[4300];
 		snprintf(rooted, sizeof rooted, "%s/%s", c->rootdir, clean);
 		if (e.type == '5') {
-			if (mkdir_p(rooted, e.mode & 07777) != 0 && !is_dir(rooted)) {
+			if (make_dirs_go_brrr(rooted, e.mode & 07777) != 0 && !is_a_folder(rooted)) {
 				error("could not create directory %s", rooted);
 				rc = -1;
 			}
 			size_t cl = strlen(clean);
-			char *ws = xmalloc(cl + 2);
+			char *ws = gimme_mem(cl + 2);
 			sprintf(ws, "%s%s", clean, (cl > 0 && clean[cl - 1] == '/') ? "" : "/");
-			strs_add_own(&p->files, ws);
-			strs_add(&dirs, rooted);
+			meow_list_add_own(&p->files, ws);
+			meow_list_add(&dirs, rooted);
 			char mbuf[32];
 			snprintf(mbuf, sizeof mbuf, "%lld", e.mode);
-			strs_add(&dirmodes, mbuf);
+			meow_list_add(&dirmodes, mbuf);
 			tar_skip(&t);
-			if (bar) bar_draw(label, ++done, p->nfiles);
+			if (bar) draw_progress_bar(label, ++done, p->nfiles);
 		} else if (e.type == '0') {
-			int is_backup = strs_has(&p->backup, clean);
-			int is_noup = noupgrade_match(c, clean);
+			int is_backup = meow_list_has(&p->backup, clean);
+			int is_noup = is_noupgrade_file(c, clean);
 			int exists = lstat(rooted, &(struct stat){0}) == 0;
 			char sha_in[65];
 			char *sha_arg = is_backup ? sha_in : NULL;
@@ -269,49 +275,49 @@ static int extract_pkg(config *c, pkg *p, const char *label) {
 					continue;
 				}
 				close(tfd);
-				if (write_file_from_tar(&t, &e, tmpl, sha_arg) != 0) {
+				if (spit_file_from_tar(&t, &e, tmpl, sha_arg) != 0) {
 					unlink(tmpl);
 					rc = -1;
 					continue;
 				}
 				char sha_ex[65];
-				if (sha256_file(rooted, sha_ex) == 0 && strcmp(sha_ex, sha_in) == 0) {
+				if (hashy_file(rooted, sha_ex) == 0 && strcmp(sha_ex, sha_in) == 0) {
 					rename(tmpl, rooted);
-					apply_meta(rooted, &e, owner);
+					apply_file_metadata(rooted, &e, owner);
 				} else {
 					char pacnew[4400];
 					snprintf(pacnew, sizeof pacnew, "%s.pacnew", rooted);
 					rename(tmpl, pacnew);
-					apply_meta(pacnew, &e, owner);
+					apply_file_metadata(pacnew, &e, owner);
 					warn("%s installed as %s.pacnew", rooted, rooted);
 				}
 			} else if (is_noup && exists) {
 				char pacnew[4400];
 				snprintf(pacnew, sizeof pacnew, "%s.pacnew", rooted);
-				if (write_file_from_tar(&t, &e, pacnew, sha_in) != 0) {
+				if (spit_file_from_tar(&t, &e, pacnew, sha_in) != 0) {
 					rc = -1;
 					continue;
 				}
-				apply_meta(pacnew, &e, owner);
+				apply_file_metadata(pacnew, &e, owner);
 				warn("%s installed as %s.pacnew", rooted, rooted);
 			} else {
-				if (write_file_from_tar(&t, &e, rooted, sha_arg) != 0) {
+				if (spit_file_from_tar(&t, &e, rooted, sha_arg) != 0) {
 					rc = -1;
 					continue;
 				}
-				apply_meta(rooted, &e, owner);
+				apply_file_metadata(rooted, &e, owner);
 			}
-			strs_add(&p->files, clean);
-			if (bar) bar_draw(label, ++done, p->nfiles);
+			meow_list_add(&p->files, clean);
+			if (bar) draw_progress_bar(label, ++done, p->nfiles);
 		} else if (e.type == '2') {
 			unlink(rooted);
 			if (symlink(e.linkname, rooted) != 0) {
 				warn("could not create symlink %s -> %s", rooted, e.linkname);
 			}
 			if (owner) lchown(rooted, e.uid, e.gid);
-			strs_add(&p->files, clean);
+			meow_list_add(&p->files, clean);
 			tar_skip(&t);
-			if (bar) bar_draw(label, ++done, p->nfiles);
+			if (bar) draw_progress_bar(label, ++done, p->nfiles);
 		} else if (e.type == '1') {
 			char target[4096];
 			if (tar_safe_path(e.linkname, target, sizeof target) == 0) {
@@ -324,16 +330,16 @@ static int extract_pkg(config *c, pkg *p, const char *label) {
 			} else {
 				warn("skipping unsafe hardlink '%s'", e.linkname);
 			}
-			strs_add(&p->files, clean);
+			meow_list_add(&p->files, clean);
 			tar_skip(&t);
-			if (bar) bar_draw(label, ++done, p->nfiles);
+			if (bar) draw_progress_bar(label, ++done, p->nfiles);
 		} else if (e.type == '6') {
 			unlink(rooted);
 			mkfifo(rooted, e.mode & 07777);
-			apply_meta(rooted, &e, owner);
-			strs_add(&p->files, clean);
+			apply_file_metadata(rooted, &e, owner);
+			meow_list_add(&p->files, clean);
 			tar_skip(&t);
-			if (bar) bar_draw(label, ++done, p->nfiles);
+			if (bar) draw_progress_bar(label, ++done, p->nfiles);
 		} else {
 			tar_skip(&t);
 		}
@@ -343,23 +349,23 @@ static int extract_pkg(config *c, pkg *p, const char *label) {
 		long long mode = atoll(dirmodes.v[i]);
 		chmod(dirs.v[i], mode & 07777);
 	}
-	strs_free(&dirs);
-	strs_free(&dirmodes);
-	rd_close(r);
-	if (bar) bar_done();
+	meow_list_free(&dirs);
+	meow_list_free(&dirmodes);
+	close_reader(r);
+	if (bar) finish_progress_bar();
 	return rc;
 }
 
-static void remove_old_files(config *c, pkg *p, const pkg *newp, int keep_backup) {
+static void yeet_old_files(config *c, pkg *p, const pkg *newp, int keep_backup) {
 	int i;
 	for (i = 0; i < p->files.n; i++) {
 		const char *f = p->files.v[i];
 		size_t fl = strlen(f);
 		if (fl > 0 && f[fl - 1] == '/') continue;
-		if (keep_backup && strs_has(&p->backup, f)) continue;
-		if (noupgrade_match(c, f)) continue;
-		if (db_file_has_other_owner(f, p->name)) continue;
-		if (newp && strs_has(&newp->files, f)) continue;
+		if (keep_backup && meow_list_has(&p->backup, f)) continue;
+		if (is_noupgrade_file(c, f)) continue;
+		if (file_has_other_owner(f, p->name)) continue;
+		if (newp && meow_list_has(&newp->files, f)) continue;
 		char rooted[4300];
 		snprintf(rooted, sizeof rooted, "%s/%s", c->rootdir, f);
 		struct stat st;
@@ -371,22 +377,22 @@ static void remove_old_files(config *c, pkg *p, const pkg *newp, int keep_backup
 		const char *f = p->files.v[i];
 		size_t fl = strlen(f);
 		if (fl == 0 || f[fl - 1] != '/') continue;
-		if (db_file_has_other_owner(f, p->name)) continue;
-		if (newp && strs_has(&newp->files, f)) continue;
+		if (file_has_other_owner(f, p->name)) continue;
+		if (newp && meow_list_has(&newp->files, f)) continue;
 		char rooted[4300];
 		snprintf(rooted, sizeof rooted, "%s/%s", c->rootdir, f);
 		rmdir(rooted);
 	}
 }
 
-static int remove_pkg(config *c, pkg *p, int nosave) {
-	if (!p->files_loaded) db_load_local_pkg_files(c, p);
+static int yeet_pkg(config *c, pkg *p, int nosave) {
+	if (!p->files_loaded) load_local_pkg_files(c, p);
 	if (p->install_data && p->install_len > 0) {
-		run_scriptlet(c, p->install_data, p->install_len, "pre_remove", NULL, NULL);
+		run_pkg_scriptlet(c, p->install_data, p->install_len, "pre_remove", NULL, NULL);
 	}
-	hmap *sha = NULL;
+	meow_map *sha = NULL;
 	if (p->mtree_data && p->mtree_len > 0) {
-		sha = mtree_sha_map(p->mtree_data, p->mtree_len);
+		sha = hashy_mtree_map(p->mtree_data, p->mtree_len);
 	}
 	int i;
 	for (i = 0; i < p->files.n; i++) {
@@ -398,12 +404,12 @@ static int remove_pkg(config *c, pkg *p, int nosave) {
 		struct stat st;
 		if (lstat(rooted, &st) != 0) continue;
 		if (S_ISDIR(st.st_mode)) continue;
-		if (db_file_has_other_owner(f, p->name)) continue;
-		int is_backup = strs_has(&p->backup, f);
+		if (file_has_other_owner(f, p->name)) continue;
+		int is_backup = meow_list_has(&p->backup, f);
 		if (is_backup && !nosave && S_ISREG(st.st_mode)) {
 			char hex[65];
-			if (sha256_file(rooted, hex) == 0) {
-				const char *orig = sha ? hmap_get(sha, f) : NULL;
+			if (hashy_file(rooted, hex) == 0) {
+				const char *orig = sha ? meow_map_get(sha, f) : NULL;
 				if (!orig || strcasecmp(orig, hex) != 0) {
 					char pacsave[4400];
 					snprintf(pacsave, sizeof pacsave, "%s.pacsave", rooted);
@@ -420,32 +426,32 @@ static int remove_pkg(config *c, pkg *p, int nosave) {
 		const char *f = p->files.v[i];
 		size_t fl = strlen(f);
 		if (fl == 0 || f[fl - 1] != '/') continue;
-		if (db_file_has_other_owner(f, p->name)) continue;
+		if (file_has_other_owner(f, p->name)) continue;
 		char rooted[4300];
 		snprintf(rooted, sizeof rooted, "%s/%s", c->rootdir, f);
 		rmdir(rooted);
 	}
 	if (p->install_data && p->install_len > 0) {
-		run_scriptlet(c, p->install_data, p->install_len, "post_remove", NULL, NULL);
+		run_pkg_scriptlet(c, p->install_data, p->install_len, "post_remove", NULL, NULL);
 	}
-	db_remove_local(c, p->name, p->version);
-	log_alpm("removed %s (%s)", p->name, p->version);
-	remove_cached_tarballs(c, p);
-	if (sha) hmap_free(sha);
+	remove_local_pkg(c, p->name, p->version);
+	log_thing("removed %s (%s)", p->name, p->version);
+	yeet_cached_tarballs(c, p);
+	if (sha) meow_map_free(sha);
 	return 0;
 }
 
-static void remove_cached_tarballs(config *c, pkg *p) {
+static void yeet_cached_tarballs(config *c, pkg *p) {
 	if (!p->name) return;
 	int i;
 	for (i = 0; i < c->cachedirs.n; i++) {
-		const char *dir = cfg_rooted(c, c->cachedirs.v[i]);
+		const char *dir = rooted_path(c, c->cachedirs.v[i]);
 		if (p->filename && *p->filename) {
 			char path[4600];
 			snprintf(path, sizeof path, "%s/%s", dir, p->filename);
-			if (is_file(path)) {
+			if (is_a_file(path)) {
 				unlink(path);
-				log_alpm("removed cached file %s", p->filename);
+				log_thing("removed cached file %s", p->filename);
 			}
 		}
 		char prefix[512];
@@ -461,16 +467,16 @@ static void remove_cached_tarballs(config *c, pkg *p) {
 			if (!strstr(n, ".pkg.tar.")) continue;
 			char path[4600];
 			snprintf(path, sizeof path, "%s/%s", dir, n);
-			if (is_file(path)) {
+			if (is_a_file(path)) {
 				unlink(path);
-				log_alpm("removed cached file %s", n);
+				log_thing("removed cached file %s", n);
 			}
 		}
 		closedir(d);
 	}
 }
 
-static int in_rm_list(txn *t, const char *name) {
+static int is_in_rm_list(meow_txn *t, const char *name) {
 	int i;
 	for (i = 0; i < t->nrm; i++) {
 		if (t->rm[i]->name && strcmp(t->rm[i]->name, name) == 0) return 1;
@@ -478,44 +484,44 @@ static int in_rm_list(txn *t, const char *name) {
 	return 0;
 }
 
-static int install_pkg(config *c, pkg *p, txn *t, const char *label) {
-	pkg *old = db_find_local(p->name);
-	if (old && in_rm_list(t, old->name)) old = NULL;
+static int install_meowpkg(config *c, pkg *p, meow_txn *t, const char *label) {
+	pkg *old = find_local_pkg(p->name);
+	if (old && is_in_rm_list(t, old->name)) old = NULL;
 	if (p->is_upgrade && old) {
 		if (p->install_data && p->install_len > 0) {
-			run_scriptlet(c, p->install_data, p->install_len, "pre_upgrade", p->version, old->version);
+			run_pkg_scriptlet(c, p->install_data, p->install_len, "pre_upgrade", p->version, old->version);
 		}
-		remove_old_files(c, old, p, 1);
+		yeet_old_files(c, old, p, 1);
 	} else {
 		if (p->install_data && p->install_len > 0) {
-			run_scriptlet(c, p->install_data, p->install_len, "pre_install", p->version, NULL);
+			run_pkg_scriptlet(c, p->install_data, p->install_len, "pre_install", p->version, NULL);
 		}
 	}
-	if (extract_pkg(c, p, label) != 0) return -1;
+	if (extract_meowpkg(c, p, label) != 0) return -1;
 	if (p->is_upgrade && old) {
 		if (p->install_data && p->install_len > 0) {
-			run_scriptlet(c, p->install_data, p->install_len, "post_upgrade", p->version, old->version);
+			run_pkg_scriptlet(c, p->install_data, p->install_len, "post_upgrade", p->version, old->version);
 		}
 	} else {
 		if (p->install_data && p->install_len > 0) {
-			run_scriptlet(c, p->install_data, p->install_len, "post_install", p->version, NULL);
+			run_pkg_scriptlet(c, p->install_data, p->install_len, "post_install", p->version, NULL);
 		}
 	}
 	free(p->validation);
-	p->validation = xstrdup((p->sha256sum && *p->sha256sum) ? "sha256" : "none");
-	if (db_write_local_pkg(c, p) != 0) return -1;
+	p->validation = dupe_string((p->sha256sum && *p->sha256sum) ? "sha256" : "none");
+	if (write_local_pkg(c, p) != 0) return -1;
 	if (p->is_upgrade && old) {
 		if (strcmp(old->version, p->version) != 0) {
-			db_remove_local(c, old->name, old->version);
+			remove_local_pkg(c, old->name, old->version);
 		}
-		log_alpm("upgraded %s (%s -> %s)", p->name, old->version, p->version);
+		log_thing("upgraded %s (%s -> %s)", p->name, old->version, p->version);
 	} else {
-		log_alpm("installed %s (%s)", p->name, p->version);
+		log_thing("installed %s (%s)", p->name, p->version);
 	}
 	return 0;
 }
 
-static int cached_file_ok(pkg *p, const char *path) {
+static int is_cached_file_ok(pkg *p, const char *path) {
 	if (p->csize > 0) {
 		struct stat st;
 		if (stat(path, &st) != 0) return 0;
@@ -525,30 +531,30 @@ static int cached_file_ok(pkg *p, const char *path) {
 		}
 		return 1;
 	}
-	return pkg_verify_file(NULL, p, path) == 0;
+	return verify_pkg_file(NULL, p, path) == 0;
 }
 
-int txn_download(config *c, txn *t) {
+int download_txn_things(config *c, meow_txn *t) {
 	if (t->nadd == 0) return 0;
-	if (c->cachedirs.n > 0) mkdir_p(c->cachedirs.v[0], 0755);
-	dl *jobs = xcalloc(t->nadd, sizeof *jobs);
-	pkg **need = xcalloc(t->nadd, sizeof *need);
-	char **tmps = xcalloc(t->nadd, sizeof *tmps);
+	if (c->cachedirs.n > 0) make_dirs_go_brrr(c->cachedirs.v[0], 0755);
+	download_job *jobs = gimme_zeroed_mem(t->nadd, sizeof *jobs);
+	pkg **need = gimme_zeroed_mem(t->nadd, sizeof *need);
+	char **tmps = gimme_zeroed_mem(t->nadd, sizeof *tmps);
 	int n = 0;
 	int i;
 	for (i = 0; i < t->nadd; i++) {
 		pkg *p = t->add[i];
-		if (!p->filename || p->filename[0] == '/' || startswith(p->filename, "./")) continue;
+		if (!p->filename || p->filename[0] == '/' || begins_with(p->filename, "./")) continue;
 		if (!p->repo) continue;
 		char cached[4096];
-		if (cache_find(c, p->filename, cached, sizeof cached) == 0) {
-			if (cached_file_ok(p, cached)) {
+		if (find_in_cache(c, p->filename, cached, sizeof cached) == 0) {
+			if (is_cached_file_ok(p, cached)) {
 				free(p->filename);
-				p->filename = xstrdup(cached);
+				p->filename = dupe_string(cached);
 				continue;
 			}
 		}
-		repo *r = config_find_repo(c, p->repo);
+		repo *r = find_repo(c, p->repo);
 		if (!r || r->servers.n == 0) {
 			error("no servers configured for repository '%s'", p->repo);
 			for (i = 0; i < n; i++) {
@@ -564,29 +570,29 @@ int txn_download(config *c, txn *t) {
 		}
 		char tmp[4200];
 		snprintf(tmp, sizeof tmp, "%s/.nya-%s-%ld", c->cachedirs.v[0], p->filename, (long)getpid());
-		jobs[n].dest = xstrdup(tmp);
-		jobs[n].urls = xcalloc(r->servers.n, sizeof(char *));
+		jobs[n].dest = dupe_string(tmp);
+		jobs[n].urls = gimme_zeroed_mem(r->servers.n, sizeof(char *));
 		int j;
 		for (j = 0; j < r->servers.n; j++) {
 			size_t sl = strlen(r->servers.v[j]);
 			int need_slash = sl > 0 && r->servers.v[j][sl - 1] != '/';
-			char *u = xmalloc(sl + need_slash + strlen(p->filename) + 1);
+			char *u = gimme_mem(sl + need_slash + strlen(p->filename) + 1);
 			sprintf(u, "%s%s%s", r->servers.v[j], need_slash ? "/" : "", p->filename);
 			jobs[n].urls[j] = u;
 			jobs[n].nurls++;
 		}
-		tmps[n] = xstrdup(tmp);
+		tmps[n] = dupe_string(tmp);
 		need[n] = p;
 		n++;
 	}
 	if (n > 0) {
-		if (g_verbose) msg("downloading %d package(s)", n);
-		dl_parallel(c, jobs, n);
+		if (g_yapping) msg("downloading %d package(s)", n);
+		download_many(c, jobs, n);
 	}
 	int rc = 0;
 	for (i = 0; i < n; i++) {
 		if (jobs[i].ok) {
-			if (pkg_verify_file(c, need[i], tmps[i]) != 0) {
+			if (verify_pkg_file(c, need[i], tmps[i]) != 0) {
 				unlink(tmps[i]);
 				error("failed to retrieve some files");
 				rc = -1;
@@ -594,10 +600,10 @@ int txn_download(config *c, txn *t) {
 			}
 			char final[4200];
 			snprintf(final, sizeof final, "%s/%s", c->cachedirs.v[0], need[i]->filename);
-			mkdir_p(c->cachedirs.v[0], 0755);
+			make_dirs_go_brrr(c->cachedirs.v[0], 0755);
 			rename(tmps[i], final);
 			free(need[i]->filename);
-			need[i]->filename = xstrdup(final);
+			need[i]->filename = dupe_string(final);
 		} else {
 			unlink(tmps[i]);
 			if (jobs[i].err[0]) error("%s", jobs[i].err);
@@ -618,14 +624,14 @@ int txn_download(config *c, txn *t) {
 	return rc;
 }
 
-static void fmt_summary_line(const char *label, long long bytes, char *out, size_t n) {
+static void format_summary_line(const char *label, long long bytes, char *out, size_t n) {
 	char sz[64];
-	fmt_size(bytes, sz, sizeof sz);
+	pretty_bytes(bytes, sz, sizeof sz);
 	snprintf(out, n, "%s%*s", label, (int)(24 - strlen(label)), sz);
 }
 
-int txn_print_summary(config *c, txn *t, int mode) {
-	long long dl = 0, isz = 0, rsz = 0;
+int print_txn_summary(config *c, meow_txn *t, int mode) {
+	long long download_job = 0, isz = 0, rsz = 0;
 	int total = t->nadd + t->nrm;
 	char list[16384] = "";
 	int i;
@@ -636,14 +642,14 @@ int txn_print_summary(config *c, txn *t, int mode) {
 		int from_cache = 0;
 		if (c && c->cachedirs.n > 0 && t->add[i]->filename && *t->add[i]->filename) {
 			if (t->add[i]->filename[0] == '/') {
-				from_cache = is_file(t->add[i]->filename) != 0;
+				from_cache = is_a_file(t->add[i]->filename) != 0;
 			} else {
 				char cpath[4600];
 				snprintf(cpath, sizeof cpath, "%s/%s", c->cachedirs.v[0], t->add[i]->filename);
-				from_cache = is_file(cpath) != 0;
+				from_cache = is_a_file(cpath) != 0;
 			}
 		}
-		if (!from_cache) dl += t->add[i]->csize;
+		if (!from_cache) download_job += t->add[i]->csize;
 		isz += t->add[i]->isize;
 	}
 	for (i = 0; i < t->nrm; i++) {
@@ -656,20 +662,20 @@ int txn_print_summary(config *c, txn *t, int mode) {
 	msg("");
 	char line[128];
 	if (mode == 0 || mode == 2) {
-		fmt_summary_line("Total Download Size:", dl, line, sizeof line);
+		format_summary_line("Total Download Size:", download_job, line, sizeof line);
 		msg("%s", line);
-		fmt_summary_line("Total Installed Size:", isz, line, sizeof line);
+		format_summary_line("Total Installed Size:", isz, line, sizeof line);
 		msg("%s", line);
 	}
 	if (mode == 1) {
-		fmt_summary_line("Total Removed Size:", rsz, line, sizeof line);
+		format_summary_line("Total Removed Size:", rsz, line, sizeof line);
 		msg("%s", line);
 	}
 	msg("");
 	return 0;
 }
 
-typedef struct hookev {
+typedef struct hook_event {
 	char *op;
 	char *name;
 	/* File triggers need to distinguish files that are newly installed,
@@ -677,94 +683,94 @@ typedef struct hookev {
 	 * these against the Install, Upgrade and Remove operations
 	 * respectively; treating an upgrade as a single Install event leaves
 	 * stale files (notably old DKMS source trees) unhandled. */
-	strs install_paths;
-	strs upgrade_paths;
-	strs remove_paths;
-} hookev;
+	meow_list install_paths;
+	meow_list upgrade_paths;
+	meow_list remove_paths;
+} hook_event;
 
-static const strs *hookev_paths_for_op(const hookev *e, const char *op) {
+static const meow_list *hook_event_paths(const hook_event *e, const char *op) {
 	if (strcmp(op, "Install") == 0) return &e->install_paths;
 	if (strcmp(op, "Upgrade") == 0) return &e->upgrade_paths;
 	if (strcmp(op, "Remove") == 0) return &e->remove_paths;
 	return NULL;
 }
 
-static void hookev_add_path(strs *out, const char *rootdir, const char *rel) {
+static void add_hook_path(meow_list *out, const char *rootdir, const char *rel) {
 	char p[4300];
 	snprintf(p, sizeof p, "%s/%s", rootdir, rel);
-	if (!strs_has(out, p)) strs_add(out, p);
+	if (!meow_list_has(out, p)) meow_list_add(out, p);
 }
 
-typedef struct hookfile {
-	strs ops;
-	strs types;
-	strs targets;
-	strs whens;
-	strs execs;
+typedef struct hook_script {
+	meow_list ops;
+	meow_list types;
+	meow_list targets;
+	meow_list whens;
+	meow_list execs;
 	char *desc;
 	int needs_targets;
-} hookfile;
+} hook_script;
 
-static void hookfile_free(hookfile *h) {
-	strs_free(&h->ops);
-	strs_free(&h->types);
-	strs_free(&h->targets);
-	strs_free(&h->whens);
-	strs_free(&h->execs);
+static void free_hook_script(hook_script *h) {
+	meow_list_free(&h->ops);
+	meow_list_free(&h->types);
+	meow_list_free(&h->targets);
+	meow_list_free(&h->whens);
+	meow_list_free(&h->execs);
 	free(h->desc);
 }
 
-static int parse_hook(const char *path, hookfile *h) {
+static int parse_hook_file(const char *path, hook_script *h) {
 	FILE *f = fopen(path, "r");
 	if (!f) return -1;
 	char line[4096];
 	int in_action = 0;
 	while (fgets(line, sizeof line, f)) {
-		char *s = trim(line);
+		char *s = trim_whiskers(line);
 		if (*s == '\0' || *s == '#') continue;
 		if (*s == '[') {
 			char *end = strchr(s, ']');
 			if (!end) continue;
 			*end = '\0';
-			in_action = str_ieq(trim(s + 1), "Action");
+			in_action = same_ignoring_case(trim_whiskers(s + 1), "Action");
 			continue;
 		}
 		char *eq = strchr(s, '=');
 		if (!eq) {
-			if (in_action && str_ieq(s, "NeedsTargets")) h->needs_targets = 1;
+			if (in_action && same_ignoring_case(s, "NeedsTargets")) h->needs_targets = 1;
 			continue;
 		}
 		*eq = '\0';
-		char *key = trim(s);
-		char *val = trim(eq + 1);
+		char *key = trim_whiskers(s);
+		char *val = trim_whiskers(eq + 1);
 		if (in_action) {
-			if (str_ieq(key, "Exec")) strs_add(&h->execs, val);
-			else if (str_ieq(key, "When")) strs_add(&h->whens, val);
-			else if (str_ieq(key, "Description")) {
+			if (same_ignoring_case(key, "Exec")) meow_list_add(&h->execs, val);
+			else if (same_ignoring_case(key, "When")) meow_list_add(&h->whens, val);
+			else if (same_ignoring_case(key, "Description")) {
 				free(h->desc);
-				h->desc = xstrdup(val);
+				h->desc = dupe_string(val);
 			}
 		} else {
-			if (str_ieq(key, "Operation")) strs_add(&h->ops, val);
-			else if (str_ieq(key, "Type")) strs_add(&h->types, val);
-			else if (str_ieq(key, "Target")) strs_add(&h->targets, val);
+			if (same_ignoring_case(key, "Operation")) meow_list_add(&h->ops, val);
+			else if (same_ignoring_case(key, "Type")) meow_list_add(&h->types, val);
+			else if (same_ignoring_case(key, "Target")) meow_list_add(&h->targets, val);
 		}
 	}
 	fclose(f);
 	return 0;
 }
 
-static int hook_when_matches(hookfile *h, int pre) {
+static int hook_when_matches_thing(hook_script *h, int pre) {
 	const char *want = pre ? "PreTransaction" : "PostTransaction";
 	if (h->whens.n == 0) return pre ? 0 : 1;
 	int i;
 	for (i = 0; i < h->whens.n; i++) {
-		if (str_ieq(h->whens.v[i], want)) return 1;
+		if (same_ignoring_case(h->whens.v[i], want)) return 1;
 	}
 	return 0;
 }
 
-static char *subst_hook(const char *exec, const char *targets, const char *files) {
+static char *replace_hook_vars(const char *exec, const char *targets, const char *files) {
 	size_t tl = targets ? strlen(targets) : 0;
 	size_t fl = files ? strlen(files) : 0;
 	const char *p = exec;
@@ -781,7 +787,7 @@ static char *subst_hook(const char *exec, const char *targets, const char *files
 			p++;
 		}
 	}
-	char *out = xmalloc(n);
+	char *out = gimme_mem(n);
 	char *o = out;
 	p = exec;
 	while (*p) {
@@ -805,7 +811,7 @@ static char *subst_hook(const char *exec, const char *targets, const char *files
 	return out;
 }
 
-static int run_sh_pipe(config *c, const char *cmd, const char *stdin_data) {
+static int run_shell_pipe(config *c, const char *cmd, const char *stdin_data) {
 	int fds[2] = {-1, -1};
 	if (stdin_data && pipe(fds) != 0) stdin_data = NULL;
 	pid_t pid = fork();
@@ -848,20 +854,20 @@ static int run_sh_pipe(config *c, const char *cmd, const char *stdin_data) {
 	return -1;
 }
 
-static pkg *hook_find_local(const char *name) {
-	pkg *p = db_find_local(name);
+static pkg *find_local_for_hook(const char *name) {
+	pkg *p = find_local_pkg(name);
 	if (p) return p;
 	/* During post-transaction hooks the old local-db index entry is already
-	 * gone, but the package object is still in g_local until the final
+	 * gone, but the package object is still in g_installed_pkgs until the final
 	 * reload.  Keep using it so upgrade path categories remain correct. */
 	int i;
-	for (i = 0; i < g_nlocal; i++) {
-		if (g_local[i]->name && strcmp(g_local[i]->name, name) == 0) return g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		if (g_installed_pkgs[i]->name && strcmp(g_installed_pkgs[i]->name, name) == 0) return g_installed_pkgs[i];
 	}
 	return NULL;
 }
 
-static void dkms_prune_stale(config *c) {
+static void prune_stale_dkms(config *c) {
 	char base[4096];
 	snprintf(base, sizeof base, "%s/var/lib/dkms", c->rootdir);
 	DIR *md = opendir(base);
@@ -871,7 +877,7 @@ static void dkms_prune_stale(config *c) {
 		if (me->d_name[0] == '.') continue;
 		char moddir[4300];
 		snprintf(moddir, sizeof moddir, "%s/%s", base, me->d_name);
-		if (!is_dir(moddir)) continue;
+		if (!is_a_folder(moddir)) continue;
 		DIR *vd = opendir(moddir);
 		if (!vd) continue;
 		struct dirent *ve;
@@ -879,7 +885,7 @@ static void dkms_prune_stale(config *c) {
 			if (ve->d_name[0] == '.') continue;
 			char verdir[4400], src[4500];
 			snprintf(verdir, sizeof verdir, "%s/%s", moddir, ve->d_name);
-			if (!is_dir(verdir)) continue;
+			if (!is_a_folder(verdir)) continue;
 			snprintf(src, sizeof src, "%s/source", verdir);
 			struct stat lst;
 			if (lstat(src, &lst) != 0 || !S_ISLNK(lst.st_mode)) continue;
@@ -891,67 +897,68 @@ static void dkms_prune_stale(config *c) {
 			 * package being installed, so clear just those trees. */
 			warn("removing stale DKMS tree %s/%s (source link target is missing)",
 			     me->d_name, ve->d_name);
-			rm_rf(verdir);
+			yeet_path(verdir);
 		}
 		closedir(vd);
 	}
 	closedir(md);
 }
 
-int run_hooks(config *c, txn *t, int pre) {
-	if (pre) dkms_prune_stale(c);
+// pacman hooks, but nya-flavored. match operations/paths, run shell, hope for the best.
+int run_hooks(config *c, meow_txn *t, int pre) {
+	if (pre) prune_stale_dkms(c);
 	int nevents = t->nadd + t->nrm;
 	if (nevents == 0) return 0;
-	hookev *ev = xcalloc(nevents, sizeof *ev);
+	hook_event *ev = gimme_zeroed_mem(nevents, sizeof *ev);
 	int ei = 0;
 	int i;
 	for (i = 0; i < t->nadd; i++) {
 		pkg *p = t->add[i];
-		ev[ei].op = xstrdup(p->is_upgrade ? "Upgrade" : "Install");
-		ev[ei].name = xstrdup(p->name);
-		pkg *old = p->is_upgrade ? hook_find_local(p->name) : NULL;
-		hmap *oldset = NULL, *newset = NULL;
+		ev[ei].op = dupe_string(p->is_upgrade ? "Upgrade" : "Install");
+		ev[ei].name = dupe_string(p->name);
+		pkg *old = p->is_upgrade ? find_local_for_hook(p->name) : NULL;
+		meow_map *oldset = NULL, *newset = NULL;
 		int j;
 		if (old) {
 			/* Light DB loads do not read file lists; hooks still need the
 			 * old package's paths to clean up superseded files (DKMS
 			 * source trees in particular). */
-			if (!old->files_loaded) db_load_local_pkg_files(c, old);
-			oldset = hmap_new(old->files.n * 2 + 16);
-			for (j = 0; j < old->files.n; j++) hmap_put(oldset, old->files.v[j], (void *)1);
+			if (!old->files_loaded) load_local_pkg_files(c, old);
+			oldset = new_meow_map(old->files.n * 2 + 16);
+			for (j = 0; j < old->files.n; j++) meow_map_put(oldset, old->files.v[j], (void *)1);
 		}
 		if (old && p->files.n) {
-			newset = hmap_new(p->files.n * 2 + 16);
-			for (j = 0; j < p->files.n; j++) hmap_put(newset, p->files.v[j], (void *)1);
+			newset = new_meow_map(p->files.n * 2 + 16);
+			for (j = 0; j < p->files.n; j++) meow_map_put(newset, p->files.v[j], (void *)1);
 		}
 		for (j = 0; j < p->files.n; j++) {
 			/* A path present in both old and new package is an upgrade
 			 * trigger; a path only in the new package is an install. */
-			if (oldset && hmap_has(oldset, p->files.v[j]))
-				hookev_add_path(&ev[ei].upgrade_paths, c->rootdir, p->files.v[j]);
+			if (oldset && meow_map_has(oldset, p->files.v[j]))
+				add_hook_path(&ev[ei].upgrade_paths, c->rootdir, p->files.v[j]);
 			else
-				hookev_add_path(&ev[ei].install_paths, c->rootdir, p->files.v[j]);
+				add_hook_path(&ev[ei].install_paths, c->rootdir, p->files.v[j]);
 		}
 		if (old) {
 			for (j = 0; j < old->files.n; j++) {
-				if (newset && hmap_has(newset, old->files.v[j])) continue;
-				hookev_add_path(&ev[ei].remove_paths, c->rootdir, old->files.v[j]);
+				if (newset && meow_map_has(newset, old->files.v[j])) continue;
+				add_hook_path(&ev[ei].remove_paths, c->rootdir, old->files.v[j]);
 			}
-			hmap_free(oldset);
-			hmap_free(newset);
+			meow_map_free(oldset);
+			meow_map_free(newset);
 		}
 		ei++;
 	}
 	for (i = 0; i < t->nrm; i++) {
-		ev[ei].op = xstrdup("Remove");
-		ev[ei].name = xstrdup(t->rm[i]->name);
+		ev[ei].op = dupe_string("Remove");
+		ev[ei].name = dupe_string(t->rm[i]->name);
 		int j;
 		for (j = 0; j < t->rm[i]->files.n; j++)
-			hookev_add_path(&ev[ei].remove_paths, c->rootdir, t->rm[i]->files.v[j]);
+			add_hook_path(&ev[ei].remove_paths, c->rootdir, t->rm[i]->files.v[j]);
 		ei++;
 	}
 	const char *hdirs[2] = {"/usr/share/libalpm/hooks", "/etc/pacman.d/hooks"};
-	strs hooks_s;
+	meow_list hooks_s;
 	memset(&hooks_s, 0, sizeof hooks_s);
 	int h;
 	for (h = 0; h < 2; h++) {
@@ -961,14 +968,14 @@ int run_hooks(config *c, txn *t, int pre) {
 		if (!d) continue;
 		struct dirent *de;
 		while ((de = readdir(d)) != NULL) {
-			size_t dl = strlen(de->d_name);
-			if (dl < 6 || strcmp(de->d_name + dl - 5, ".hook") != 0) continue;
+			size_t download_job = strlen(de->d_name);
+			if (download_job < 6 || strcmp(de->d_name + download_job - 5, ".hook") != 0) continue;
 			char hpath[4200];
 			snprintf(hpath, sizeof hpath, "%s/%s", hroot, de->d_name);
-			hookfile hf;
+			hook_script hf;
 			memset(&hf, 0, sizeof hf);
-			if (parse_hook(hpath, &hf) != 0 || !hook_when_matches(&hf, pre)) {
-				hookfile_free(&hf);
+			if (parse_hook_file(hpath, &hf) != 0 || !hook_when_matches_thing(&hf, pre)) {
+				free_hook_script(&hf);
 			continue;
 		}
 		int matched = 0;
@@ -979,14 +986,14 @@ int run_hooks(config *c, txn *t, int pre) {
 				const char *hop = hf.ops.v[o2];
 				int t2;
 				for (t2 = 0; t2 < hf.types.n && !matched; t2++) {
-					if (str_ieq(hf.types.v[t2], "Package")) {
+					if (same_ignoring_case(hf.types.v[t2], "Package")) {
 						if (strcmp(ev[k].op, hop) != 0) continue;
 						int g;
 						for (g = 0; g < hf.targets.n && !matched; g++) {
 							if (fnmatch(hf.targets.v[g], ev[k].name, 0) == 0) matched = 1;
 						}
 					} else {
-						const strs *paths = hookev_paths_for_op(&ev[k], hop);
+						const meow_list *paths = hook_event_paths(&ev[k], hop);
 						if (!paths) continue;
 						int g;
 						for (g = 0; g < hf.targets.n && !matched; g++) {
@@ -1001,8 +1008,8 @@ int run_hooks(config *c, txn *t, int pre) {
 				}
 			}
 		}
-		hookfile_free(&hf);
-		if (matched) strs_add(&hooks_s, hpath);
+		free_hook_script(&hf);
+		if (matched) meow_list_add(&hooks_s, hpath);
 		}
 		closedir(d);
 	}
@@ -1025,17 +1032,17 @@ int run_hooks(config *c, txn *t, int pre) {
 		msg("Running %s hooks...", pre ? "pre-transaction" : "post-transaction");
 		int seq = 0;
 		for (h = 0; h < hooks_s.n; h++) {
-			hookfile hf;
+			hook_script hf;
 			memset(&hf, 0, sizeof hf);
-			if (parse_hook(hooks_s.v[h], &hf) != 0) {
-				hookfile_free(&hf);
+			if (parse_hook_file(hooks_s.v[h], &hf) != 0) {
+				free_hook_script(&hf);
 				continue;
 			}
-			strs targets_s;
+			meow_list targets_s;
 			memset(&targets_s, 0, sizeof targets_s);
-			strs files_s;
+			meow_list files_s;
 			memset(&files_s, 0, sizeof files_s);
-			strs files_rel_s;
+			meow_list files_rel_s;
 			memset(&files_rel_s, 0, sizeof files_rel_s);
 			int matched = 0;
 			int k;
@@ -1045,17 +1052,17 @@ int run_hooks(config *c, txn *t, int pre) {
 					const char *hop = hf.ops.v[o2];
 					int t2;
 					for (t2 = 0; t2 < hf.types.n; t2++) {
-						if (str_ieq(hf.types.v[t2], "Package")) {
+						if (same_ignoring_case(hf.types.v[t2], "Package")) {
 							if (strcmp(ev[k].op, hop) != 0) continue;
 							int g;
 							for (g = 0; g < hf.targets.n; g++) {
 								if (fnmatch(hf.targets.v[g], ev[k].name, 0) == 0) {
-									if (!strs_has(&targets_s, ev[k].name)) strs_add(&targets_s, ev[k].name);
+									if (!meow_list_has(&targets_s, ev[k].name)) meow_list_add(&targets_s, ev[k].name);
 									matched = 1;
 								}
 							}
 						} else {
-							const strs *paths = hookev_paths_for_op(&ev[k], hop);
+							const meow_list *paths = hook_event_paths(&ev[k], hop);
 							if (!paths) continue;
 							int g;
 							for (g = 0; g < hf.targets.n; g++) {
@@ -1064,8 +1071,8 @@ int run_hooks(config *c, txn *t, int pre) {
 									const char *rel = paths->v[p2] + strlen(c->rootdir);
 									while (*rel == '/') rel++;
 									if (fnmatch(hf.targets.v[g], rel, 0) == 0) {
-										if (!strs_has(&files_s, paths->v[p2])) strs_add(&files_s, paths->v[p2]);
-										if (!strs_has(&files_rel_s, rel)) strs_add(&files_rel_s, rel);
+										if (!meow_list_has(&files_s, paths->v[p2])) meow_list_add(&files_s, paths->v[p2]);
+										if (!meow_list_has(&files_rel_s, rel)) meow_list_add(&files_rel_s, rel);
 										matched = 1;
 									}
 								}
@@ -1081,7 +1088,7 @@ int run_hooks(config *c, txn *t, int pre) {
 				int x;
 				size_t flen = 0;
 				for (x = 0; x < files_s.n; x++) flen += strlen(files_s.v[x]) + 1;
-				fbuf = xmalloc(flen + 1);
+				fbuf = gimme_mem(flen + 1);
 				size_t foff = 0;
 				for (x = 0; x < targets_s.n; x++) {
 					if (tbuf[0]) strncat(tbuf, " ", sizeof tbuf - strlen(tbuf) - 1);
@@ -1098,7 +1105,7 @@ int run_hooks(config *c, txn *t, int pre) {
 					size_t plen = 1;
 					for (x = 0; x < files_rel_s.n; x++) plen += strlen(files_rel_s.v[x]) + 1;
 					for (x = 0; x < targets_s.n; x++) plen += strlen(targets_s.v[x]) + 1;
-					payload = xmalloc(plen);
+					payload = gimme_mem(plen);
 					char *pp = payload;
 					for (x = 0; x < files_rel_s.n; x++) {
 						size_t l = strlen(files_rel_s.v[x]);
@@ -1119,41 +1126,43 @@ int run_hooks(config *c, txn *t, int pre) {
 				printf("(%d/%d) %s...\n", ++seq, hooks_s.n, hf.desc ? hf.desc : base);
 				int e2;
 				for (e2 = 0; e2 < hf.execs.n; e2++) {
-					char *cmd = subst_hook(hf.execs.v[e2], tbuf, fbuf);
-					run_sh_pipe(c, cmd, payload);
+					char *cmd = replace_hook_vars(hf.execs.v[e2], tbuf, fbuf);
+					run_shell_pipe(c, cmd, payload);
 					free(cmd);
 				}
 				free(payload);
 				free(fbuf);
 			}
-			strs_free(&targets_s);
-			strs_free(&files_s);
-			strs_free(&files_rel_s);
-			hookfile_free(&hf);
+			meow_list_free(&targets_s);
+			meow_list_free(&files_s);
+			meow_list_free(&files_rel_s);
+			free_hook_script(&hf);
 		}
-		strs_free(&hooks_s);
+		meow_list_free(&hooks_s);
 	}
 	for (i = 0; i < nevents; i++) {
 		free(ev[i].op);
 		free(ev[i].name);
-		strs_free(&ev[i].install_paths);
-		strs_free(&ev[i].upgrade_paths);
-		strs_free(&ev[i].remove_paths);
+		meow_list_free(&ev[i].install_paths);
+		meow_list_free(&ev[i].upgrade_paths);
+		meow_list_free(&ev[i].remove_paths);
 	}
 	free(ev);
 	return 0;
 }
 
-int txn_commit(config *c, txn *t) {
+// lock -> hooks -> remove -> install deps -> install explicit -> hooks
+// -> driver stuff -> world -> unlock. do not reorder this without coffee.
+int commit_the_chaos(config *c, meow_txn *t) {
 	if (t->nadd == 0 && t->nrm == 0) return 0;
-	if (lock_db(c) != 0) return -1;
-	log_alpm("transaction started");
+	if (lock_the_db(c) != 0) return -1;
+	log_thing("transaction started");
 	run_hooks(c, t, 1);
 	int i;
 	for (i = 0; i < t->nrm; i++) {
 		msg("%s(%d/%d) removing %s%s", col_green(), i + 1, t->nrm + t->nadd, t->rm[i]->name, col_reset());
-		if (remove_pkg(c, t->rm[i], t->nosave) != 0) {
-			unlock_db();
+		if (yeet_pkg(c, t->rm[i], t->nosave) != 0) {
+			unlock_the_db();
 			return -1;
 		}
 	}
@@ -1164,8 +1173,8 @@ int txn_commit(config *c, txn *t) {
 		if (!p->is_dep && p->reason != 1) continue;
 		snprintf(label, sizeof label, "%s(%d/%d) %s %s%s", col_green(), seq++, t->nrm + t->nadd,
 		         p->is_reinstall ? "reinstalling" : p->is_upgrade ? "upgrading" : "installing", p->name, col_reset());
-		if (install_pkg(c, p, t, label) != 0) {
-			unlock_db();
+		if (install_meowpkg(c, p, t, label) != 0) {
+			unlock_the_db();
 			return -1;
 		}
 	}
@@ -1174,45 +1183,45 @@ int txn_commit(config *c, txn *t) {
 		if (p->is_dep || p->reason == 1) continue;
 		snprintf(label, sizeof label, "%s(%d/%d) %s %s%s", col_green(), seq++, t->nrm + t->nadd,
 		         p->is_reinstall ? "reinstalling" : p->is_upgrade ? "upgrading" : "installing", p->name, col_reset());
-		if (install_pkg(c, p, t, label) != 0) {
-			unlock_db();
+		if (install_meowpkg(c, p, t, label) != 0) {
+			unlock_the_db();
 			return -1;
 		}
 	}
 	run_hooks(c, t, 0);
-	driver_post_install(c, t);
-	log_alpm("transaction completed");
-	unlock_db();
-	save_world_additions(c, t);
-	save_world_removals(c, t);
-	g_nlocal = 0;
-	free(g_local);
-	g_local = NULL;
-	db_load_local(c);
+	poke_drivers(c, t);
+	log_thing("transaction completed");
+	unlock_the_db();
+	world_add_things(c, t);
+	world_remove_things(c, t);
+	g_n_installed = 0;
+	free(g_installed_pkgs);
+	g_installed_pkgs = NULL;
+	load_local_db(c);
 	return 0;
 }
 
-int install_pkgfile(config *c, const char *path) {
-	pkg *p = pkg_new("aur");
-	p->filename = xstrdup(path);
-	if (pkg_scan_archive(c, path, p) != 0) {
-		pkg_free(p);
+int install_one_file(config *c, const char *path) {
+	pkg *p = new_meowpkg("aur");
+	p->filename = dupe_string(path);
+	if (sniff_pkg_archive(c, path, p) != 0) {
+		free_meowpkg(p);
 		return -1;
 	}
-	txn dummy;
+	meow_txn dummy;
 	memset(&dummy, 0, sizeof dummy);
-	txn_add_add(&dummy, p);
+	txn_add_thing(&dummy, p);
 	run_hooks(c, &dummy, 1);
 	char label[512];
 	snprintf(label, sizeof label, "installing %s", p->name);
-	int rc = install_pkg(c, p, &dummy, label);
+	int rc = install_meowpkg(c, p, &dummy, label);
 	run_hooks(c, &dummy, 0);
-	driver_post_install(c, &dummy);
-	g_nlocal = 0;
-	free(g_local);
-	g_local = NULL;
-	db_load_local(c);
-	txn_free(&dummy);
-	pkg_free(p);
+	poke_drivers(c, &dummy);
+	g_n_installed = 0;
+	free(g_installed_pkgs);
+	g_installed_pkgs = NULL;
+	load_local_db(c);
+	free_txn_thing(&dummy);
+	free_meowpkg(p);
 	return rc;
 }

@@ -1,12 +1,15 @@
+// fp.c — flatpak wrapper. runuser because flatpak is a user thing.
+// search is cached, install/remove/update are just the CLI with extra steps.
+
 #include "nya.h"
 
-int fp_available(void) {
+int flatpak_is_here(void) {
 	if (access("/usr/bin/flatpak", X_OK) == 0 || access("/bin/flatpak", X_OK) == 0 ||
 	    access("/usr/local/bin/flatpak", X_OK) == 0)
 		return 1;
 	const char *path = getenv("PATH");
 	if (!path) return 0;
-	char *copy = xstrdup(path);
+	char *copy = dupe_string(path);
 	char *save = NULL;
 	int found = 0;
 	for (char *dir = strtok_r(copy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
@@ -24,13 +27,13 @@ int fp_available(void) {
 
 
 
-static char **fp_user_argv(char *const argv[]) {
+static char **flatpak_user_argv(char *const argv[]) {
 	if (geteuid() != 0) return NULL;
-	const char *user = invoking_user_name();
+	const char *user = who_asked_for_this();
 	if (!user) return NULL;
 	int n = 0;
 	while (argv[n]) n++;
-	char **args = xcalloc(n + 5, sizeof *args);
+	char **args = gimme_zeroed_mem(n + 5, sizeof *args);
 	args[0] = "runuser";
 	args[1] = "-u";
 	args[2] = (char *)user;
@@ -41,25 +44,26 @@ static char **fp_user_argv(char *const argv[]) {
 	return args;
 }
 
-static int fp_cmd(char *const argv[]) {
-	char **wrap = fp_user_argv(argv);
-	int rc = run_cmd(wrap ? wrap : argv);
+static int run_flatpak_cmd(char *const argv[]) {
+	char **wrap = flatpak_user_argv(argv);
+	int rc = run_thing(wrap ? wrap : argv);
 	free(wrap);
 	return rc;
 }
 
-static int fp_capture(char *const argv[], char **out) {
-	char **wrap = fp_user_argv(argv);
-	int rc = run_capture_quiet(wrap ? wrap : argv, out);
+static int capture_flatpak(char *const argv[], char **out) {
+	char **wrap = flatpak_user_argv(argv);
+	int rc = run_and_grab_quiet(wrap ? wrap : argv, out);
 	free(wrap);
 	return rc;
 }
 
-static int fp_row_matches(const char *name, const char *desc, const char *app,
+static int flatpak_row_matches(const char *name, const char *desc, const char *app,
                           const char **terms, int n);
-static char *fp_search_cache(void);
+static char *flatpak_search_cache(void);
 
-int fp_run(int argc, char **argv) {
+// flatpak wrapper. runuser because flatpak is a user thing.
+int run_flatpak(int argc, char **argv) {
 	if (argc < 1) {
 		error("flatpak operation required: nya -fp search|install|remove|list|update|info <app>...");
 		return -1;
@@ -72,24 +76,24 @@ int fp_run(int argc, char **argv) {
 		error("unknown flatpak operation '%s'", verb);
 		return -1;
 	}
-	if (!fp_available()) {
+	if (!flatpak_is_here()) {
 		error("flatpak is not installed");
 		return -1;
 	}
-	char **args = xcalloc(argc + 2, sizeof *args);
+	char **args = gimme_zeroed_mem(argc + 2, sizeof *args);
 	args[0] = "flatpak";
 	args[1] = (char *)map;
 	int i;
 	for (i = 1; i < argc; i++) args[i + 1] = argv[i];
 	args[argc + 1] = NULL;
-	int rc = fp_cmd(args);
+	int rc = run_flatpak_cmd(args);
 	free(args);
 	return rc;
 }
 
 #define FP_CACHE_TTL 1800
 
-static char *fp_search_cache(void) {
+static char *flatpak_search_cache(void) {
 	const char *home = getenv("HOME");
 	char cachef[4600];
 	if (home && *home) snprintf(cachef, sizeof cachef, "%s/.cache/nya/flatpak-apps.tsv", home);
@@ -97,25 +101,25 @@ static char *fp_search_cache(void) {
 	struct stat st;
 	if (stat(cachef, &st) == 0 &&
 	    (long long)time(NULL) - (long long)st.st_mtime < FP_CACHE_TTL) {
-		char *data = read_file(cachef, NULL);
+		char *data = slurp_file(cachef, NULL);
 		if (data) return data;
 	}
 	char *argv[] = { (char *)"flatpak", (char *)"remote-ls", (char *)"--app",
 	                 (char *)"--columns=application,name,description,version", NULL };
 	char *out = NULL;
-	if (fp_capture(argv, &out) != 0 || !out) {
+	if (capture_flatpak(argv, &out) != 0 || !out) {
 		free(out);
-		return read_file(cachef, NULL);
+		return slurp_file(cachef, NULL);
 	}
 	char dir[4600];
 	if (home && *home) snprintf(dir, sizeof dir, "%s/.cache/nya", home);
 	else snprintf(dir, sizeof dir, "/tmp");
-	mkdir_p(dir, 0755);
-	write_file(cachef, out, (long)strlen(out), 0644);
+	make_dirs_go_brrr(dir, 0755);
+	spit_file(cachef, out, (long)strlen(out), 0644);
 	return out;
 }
 
-static int fp_row_matches(const char *name, const char *desc, const char *app,
+static int flatpak_row_matches(const char *name, const char *desc, const char *app,
                           const char **terms, int n) {
 	int i;
 	for (i = 0; i < n; i++) {
@@ -123,7 +127,7 @@ static int fp_row_matches(const char *name, const char *desc, const char *app,
 			continue;
 		int hit = 0;
 		const char *sep = " -.";
-		char *copy = xstrdup(app);
+		char *copy = dupe_string(app);
 		char *save = NULL;
 		for (char *tok = strtok_r(copy, sep, &save); tok; tok = strtok_r(NULL, sep, &save)) {
 			if (strcasestr(tok, terms[i]) || strcasestr(terms[i], tok)) {
@@ -137,7 +141,7 @@ static int fp_row_matches(const char *name, const char *desc, const char *app,
 	return 1;
 }
 
-static int fp_row_score(const char *name, const char *desc, const char *app,
+static int flatpak_row_score(const char *name, const char *desc, const char *app,
                         const char **terms, int n) {
 	int i;
 	int best = 0;
@@ -160,24 +164,25 @@ typedef struct {
 	const char *desc;
 	const char *ver;
 	int score;
-} fp_row;
+} flatpak_row;
 
-static int fp_row_cmp(const void *a, const void *b) {
-	const fp_row *x = a, *y = b;
+static int flatpak_row_compare(const void *a, const void *b) {
+	const flatpak_row *x = a, *y = b;
 	if (x->score != y->score) return x->score - y->score;
 	size_t xl = strlen(x->name), yl = strlen(y->name);
 	if (xl != yl) return (int)xl - (int)yl;
 	return strcmp(x->app, y->app);
 }
 
-int fp_search(config *c, const char **terms, int n) {
+// remote-ls cached for 30 minutes, then filtered and sorted by vibes.
+int search_flatpak(config *c, const char **terms, int n) {
 	(void)c;
-	if (!fp_available()) return 0;
-	char *out = fp_search_cache();
+	if (!flatpak_is_here()) return 0;
+	char *out = flatpak_search_cache();
 	if (!out) return 0;
-	fp_row *rows = NULL;
+	flatpak_row *rows = NULL;
 	int nrows = 0, cap = 0;
-	hmap *seen = hmap_new(1 << 14);
+	meow_map *seen = new_meow_map(1 << 14);
 	char *line = out;
 	while (line && *line) {
 		char *nl = strchr(line, '\n');
@@ -196,38 +201,38 @@ int fp_search(config *c, const char **terms, int n) {
 		const char *name = f[1] ? f[1] : "";
 		const char *desc = f[2] ? f[2] : "";
 		const char *ver = f[3] ? f[3] : "";
-		if (app[0] && !hmap_has(seen, app) && fp_row_matches(name, desc, app, terms, n)) {
-			hmap_put(seen, app, (void *)1);
+		if (app[0] && !meow_map_has(seen, app) && flatpak_row_matches(name, desc, app, terms, n)) {
+			meow_map_put(seen, app, (void *)1);
 			if (nrows == cap) {
 				cap = cap ? cap * 2 : 32;
-				rows = xrealloc(rows, cap * sizeof *rows);
+				rows = grow_mem(rows, cap * sizeof *rows);
 			}
 			rows[nrows].app = app;
 			rows[nrows].name = name;
 			rows[nrows].desc = desc;
 			rows[nrows].ver = ver;
-			rows[nrows].score = fp_row_score(name, desc, app, terms, n);
+			rows[nrows].score = flatpak_row_score(name, desc, app, terms, n);
 			nrows++;
 		}
 		if (!nl) break;
 		line = nl + 1;
 	}
-	qsort(rows, nrows, sizeof *rows, fp_row_cmp);
+	qsort(rows, nrows, sizeof *rows, flatpak_row_compare);
 	int i;
 	for (i = 0; i < nrows; i++) {
 		printf("%sflatpak/%s %s%s%s%s\n", col_yellow(), rows[i].app, col_reset(), col_bold(), rows[i].ver, col_reset());
 		if (rows[i].desc[0]) printf("    %s\n", rows[i].desc);
 	}
 	free(rows);
-	hmap_free(seen);
+	meow_map_free(seen);
 	free(out);
 	return nrows;
 }
 
-static int fp_has_apps(void) {
+static int flatpak_has_apps(void) {
 	char *argv[] = {(char *)"flatpak", (char *)"list", (char *)"--app", NULL};
 	char *out = NULL;
-	int rc = fp_capture(argv, &out);
+	int rc = capture_flatpak(argv, &out);
 	if (rc != 0 || !out) {
 		free(out);
 		return 1;
@@ -245,19 +250,20 @@ static int fp_has_apps(void) {
 	return any;
 }
 
-int fp_update(config *c) {
+// flatpak update, but only if there are apps. no empty updates.
+int update_flatpak(config *c) {
 	(void)c;
-	if (!fp_available()) {
+	if (!flatpak_is_here()) {
 		warn("flatpak is not installed, skipping flatpak update");
 		return -1;
 	}
-	if (!fp_has_apps()) {
+	if (!flatpak_has_apps()) {
 		info("no flatpak applications installed, skipping flatpak update");
 		return 0;
 	}
 	info("Updating flatpak applications...");
 	char *argv[] = {"flatpak", "update", "-y", NULL};
-	int rc = fp_cmd(argv);
+	int rc = run_flatpak_cmd(argv);
 	if (rc != 0) warn("flatpak update failed");
 	return rc;
 }

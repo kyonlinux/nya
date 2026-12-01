@@ -1,3 +1,6 @@
+// cli.c — turns "nya install foo" into a transaction, and also contains
+// the entire flag soup. if you want a new command, start here and follow the switch. :3
+
 #include "nya.h"
 
 typedef struct {
@@ -17,12 +20,12 @@ typedef struct {
 	const char *word;
 	const char *save_key;
 	const char *save_val;
-	strs targets;
-	strs ignore;
-	strs ignoregrp;
-} cli;
+	meow_list targets;
+	meow_list ignore;
+	meow_list ignoregrp;
+} meow_cli;
 
-static void print_help(void) {
+static void show_help(void) {
 	printf("nya %s - pacman-compatible feature packed lightweight package manager\n", NYA_VERSION);
 	printf("\nusage: nya [options] <operation> [targets...]\n");
 	printf("\noperations:\n");
@@ -70,7 +73,7 @@ static void print_help(void) {
 	printf("  PkgOrder = repos hosts aur nix flatpak  (install fallback order)\n");
 }
 
-static int parse_long(cli *cl, const char *arg, int *i, int argc, char **argv) {
+static int parse_long_thing(meow_cli *cl, const char *arg, int *i, int argc, char **argv) {
 	if (strcmp(arg, "--save") == 0) {
 		if (*i + 2 >= argc) return -1;
 		cl->save_key = argv[++(*i)];
@@ -91,7 +94,7 @@ static int parse_long(cli *cl, const char *arg, int *i, int argc, char **argv) {
 		return 0;
 	}
 	if (strcmp(arg, "--user") == 0) {
-		g_user_mode = 1;
+		g_tiny_user_mode = 1;
 		return 0;
 	}
 	if (strcmp(arg, "--noconfirm") == 0) {
@@ -112,15 +115,15 @@ static int parse_long(cli *cl, const char *arg, int *i, int argc, char **argv) {
 		return 0;
 	}
 	if (strcmp(arg, "--color") == 0) {
-		g_color = 1;
+		g_pretty_colors = 1;
 		return 0;
 	}
 	if (strcmp(arg, "--nocolor") == 0) {
-		g_color = 0;
+		g_pretty_colors = 0;
 		return 0;
 	}
 	if (strcmp(arg, "--verbose") == 0) {
-		g_verbose = 1;
+		g_yapping = 1;
 		return 0;
 	}
 	if (strcmp(arg, "--quiet") == 0) {
@@ -264,27 +267,27 @@ static int parse_long(cli *cl, const char *arg, int *i, int argc, char **argv) {
 		return 0;
 	}
 	if (strncmp(arg, "--ignore=", 9) == 0) {
-		strs tmp;
+		meow_list tmp;
 		memset(&tmp, 0, sizeof tmp);
-		strs_split_ws(arg + 9, &tmp);
+		meow_list_split_ws(arg + 9, &tmp);
 		int j;
-		for (j = 0; j < tmp.n; j++) strs_add(&cl->ignore, tmp.v[j]);
-		strs_free(&tmp);
+		for (j = 0; j < tmp.n; j++) meow_list_add(&cl->ignore, tmp.v[j]);
+		meow_list_free(&tmp);
 		return 0;
 	}
 	if (strncmp(arg, "--ignoregroup=", 14) == 0) {
-		strs tmp;
+		meow_list tmp;
 		memset(&tmp, 0, sizeof tmp);
-		strs_split_ws(arg + 14, &tmp);
+		meow_list_split_ws(arg + 14, &tmp);
 		int j;
-		for (j = 0; j < tmp.n; j++) strs_add(&cl->ignoregrp, tmp.v[j]);
-		strs_free(&tmp);
+		for (j = 0; j < tmp.n; j++) meow_list_add(&cl->ignoregrp, tmp.v[j]);
+		meow_list_free(&tmp);
 		return 0;
 	}
 	return -1;
 }
 
-static int parse_short(cli *cl, const char *arg, int *i, int argc, char **argv) {
+static int parse_short_thing(meow_cli *cl, const char *arg, int *i, int argc, char **argv) {
 	const char *p = arg + 1;
 	while (*p) {
 		switch (*p) {
@@ -308,7 +311,7 @@ static int parse_short(cli *cl, const char *arg, int *i, int argc, char **argv) 
 		case 't': cl->t = 1; break;
 		case 'c': cl->cclean++; break;
 		case 'g': cl->g = 1; break;
-		case 'v': g_verbose = 1; break;
+		case 'v': g_yapping = 1; break;
 		case 'h': cl->op = 'h'; break;
 		case 'V': cl->op = 'V'; break;
 		case 'r':
@@ -335,7 +338,7 @@ static int parse_short(cli *cl, const char *arg, int *i, int argc, char **argv) 
 	return 0;
 }
 
-static int word_command(cli *cl, const char *w) {
+static int english_command(meow_cli *cl, const char *w) {
 	if (strcmp(w, "install") == 0) {
 		cl->op = 'S';
 		return 0;
@@ -442,57 +445,58 @@ static int word_command(cli *cl, const char *w) {
 	return -1;
 }
 
-static void reload_dbs(config *c) {
-	free(g_sync);
-	g_sync = NULL;
-	g_nsync = 0;
-	free(g_local);
-	g_local = NULL;
-	g_nlocal = 0;
-	db_load_all(c);
+static void reload_the_databases(config *c) {
+	free(g_repo_pkgs);
+	g_repo_pkgs = NULL;
+	g_n_repo_pkgs = 0;
+	free(g_installed_pkgs);
+	g_installed_pkgs = NULL;
+	g_n_installed = 0;
+	load_everything(c);
 }
 
-int txn_run(config *c, txn *t, int mode) {
-	if (txn_prepare(c, t) != 0) {
-		txn_free(t);
+// the pipeline: prepare, download, scan, conflict check, summary, ask, commit.
+int send_it(config *c, meow_txn *t, int mode) {
+	if (prepare_txn_thing(c, t) != 0) {
+		free_txn_thing(t);
 		return 1;
 	}
-	if (txn_download(c, t) != 0) {
-		txn_free(t);
+	if (download_txn_things(c, t) != 0) {
+		free_txn_thing(t);
 		return 1;
 	}
-	if (txn_scan_archives(c, t) != 0) {
-		txn_free(t);
+	if (scan_txn_archives(c, t) != 0) {
+		free_txn_thing(t);
 		return 1;
 	}
-	if (txn_file_conflicts(c, t) != 0) {
-		txn_free(t);
+	if (check_file_conflicts(c, t) != 0) {
+		free_txn_thing(t);
 		return 1;
 	}
-	txn_print_summary(c, t, mode);
+	print_txn_summary(c, t, mode);
 	if (mode == 1) {
-		if (!yesno("Do you want to remove these packages? ")) {
+		if (!ask_yes_no("Do you want to remove these packages? ")) {
 			msg("operation cancelled >.<");
-			txn_free(t);
+			free_txn_thing(t);
 			return 1;
 		}
 	} else if (mode == 0) {
-		if (!yesno("Proceed with installation? ")) {
+		if (!ask_yes_no("Proceed with installation? ")) {
 			msg("operation cancelled >.<");
-			txn_free(t);
+			free_txn_thing(t);
 			return 1;
 		}
 	}
-	if (txn_commit(c, t) != 0) {
-		txn_free(t);
+	if (commit_the_chaos(c, t) != 0) {
+		free_txn_thing(t);
 		return 1;
 	}
 
-	if (g_user_mode) {
+	if (g_tiny_user_mode) {
 		int i;
 		char localbin[4096];
-		snprintf(localbin, sizeof localbin, "%s/.local/bin", g_user_prefix);
-		mkdir_p(localbin, 0755);
+		snprintf(localbin, sizeof localbin, "%s/.local/bin", g_user_home);
+		make_dirs_go_brrr(localbin, 0755);
 		for (i = 0; i < t->nadd; i++) {
 			pkg *p = t->add[i];
 			int j;
@@ -509,53 +513,53 @@ int txn_run(config *c, txn *t, int mode) {
 			}
 		}
 	}
-	if (txn_has_systemd_units(t)) {
-		daemon_reload();
+	if (has_systemd_junk(t)) {
+		reload_daemons();
 	}
-	txn_free(t);
+	free_txn_thing(t);
 	return 0;
 }
 
-static int do_read_paconfig(const char *dest, const char *pacpath) {
-	if (is_file(dest)) {
+static int steal_pacman_config_file(const char *dest, const char *pacpath) {
+	if (is_a_file(dest)) {
 		char bak[4096];
 		snprintf(bak, sizeof bak, "%s.bak", dest);
 		char *cp_argv[] = { (char *)"cp", (char *)"-a", (char *)dest, bak, NULL };
-		run_cmd(cp_argv);
+		run_thing(cp_argv);
 		info("backed up %s to %s", dest, bak);
 	}
 	config *existing = NULL;
-	if (is_file(dest)) existing = config_load(dest, NULL);
-	if (!existing) existing = config_alloc();
-	config *pac = config_alloc();
-	if (config_read_pacman(pac, pacpath) != 0) {
+	if (is_a_file(dest)) existing = load_config_thing(dest, NULL);
+	if (!existing) existing = new_config_thing();
+	config *pac = new_config_thing();
+	if (steal_pacman_config(pac, pacpath) != 0) {
 		error("could not read pacman config %s", pacpath);
-		config_free(pac);
-		config_free(existing);
+		free_config_thing(pac);
+		free_config_thing(existing);
 		return 1;
 	}
 	free(existing->rootdir);
-	existing->rootdir = xstrdup(pac->rootdir);
+	existing->rootdir = dupe_string(pac->rootdir);
 	free(existing->dbpath);
-	existing->dbpath = xstrdup(pac->dbpath);
+	existing->dbpath = dupe_string(pac->dbpath);
 	free(existing->arch);
-	existing->arch = xstrdup(pac->arch);
-	strs_free(&existing->cachedirs);
+	existing->arch = dupe_string(pac->arch);
+	meow_list_free(&existing->cachedirs);
 	existing->cachedirs = pac->cachedirs;
 	memset(&pac->cachedirs, 0, sizeof pac->cachedirs);
-	strs_free(&existing->siglevel);
+	meow_list_free(&existing->siglevel);
 	existing->siglevel = pac->siglevel;
 	memset(&pac->siglevel, 0, sizeof pac->siglevel);
-	strs_free(&existing->holdpkg);
+	meow_list_free(&existing->holdpkg);
 	existing->holdpkg = pac->holdpkg;
 	memset(&pac->holdpkg, 0, sizeof pac->holdpkg);
-	strs_free(&existing->ignorepkg);
+	meow_list_free(&existing->ignorepkg);
 	existing->ignorepkg = pac->ignorepkg;
 	memset(&pac->ignorepkg, 0, sizeof pac->ignorepkg);
-	strs_free(&existing->ignoregrp);
+	meow_list_free(&existing->ignoregrp);
 	existing->ignoregrp = pac->ignoregrp;
 	memset(&pac->ignoregrp, 0, sizeof pac->ignoregrp);
-	strs_free(&existing->noupgrade);
+	meow_list_free(&existing->noupgrade);
 	existing->noupgrade = pac->noupgrade;
 	memset(&pac->noupgrade, 0, sizeof pac->noupgrade);
 	existing->parallel = pac->parallel;
@@ -568,18 +572,18 @@ static int do_read_paconfig(const char *dest, const char *pacpath) {
 	existing->nrepos = pac->nrepos;
 	pac->repos = NULL;
 	pac->nrepos = 0;
-	config_free(pac);
-	if (config_write(dest, existing, 1) != 0) {
+	free_config_thing(pac);
+	if (dump_config_thing(dest, existing, 1) != 0) {
 		error("could not write config to %s", dest);
-		config_free(existing);
+		free_config_thing(existing);
 		return 1;
 	}
 	msg("read pacman config from %s into %s", pacpath, dest);
-	config_free(existing);
+	free_config_thing(existing);
 	return 0;
 }
 
-static void print_config(config *c) {
+static void show_config(config *c) {
 	int i, j;
 	printf("RootDir       = %s\n", c->rootdir);
 	printf("DBPath        = %s\n", c->dbpath);
@@ -604,36 +608,37 @@ static void print_config(config *c) {
 	return;
 }
 
-int cli_main(int argc, char **argv) {
+// the big switchboard. parse flags, load config, maybe sudo, load dbs, dispatch. meow.
+int nya_main(int argc, char **argv) {
 	if (argc >= 2 && strcmp(argv[1], "-fp") == 0) {
-		return fp_run(argc - 2, argv + 2);
+		return run_flatpak(argc - 2, argv + 2);
 	}
-	cli cl;
+	meow_cli cl;
 	memset(&cl, 0, sizeof cl);
 	int i;
 	for (i = 1; i < argc; i++) {
 		const char *arg = argv[i];
 		if (strcmp(arg, "--") == 0) {
-			for (i++; i < argc; i++) strs_add(&cl.targets, argv[i]);
+			for (i++; i < argc; i++) meow_list_add(&cl.targets, argv[i]);
 			break;
 		}
 		if (arg[0] == '-' && arg[1] == '-') {
-			if (parse_long(&cl, arg, &i, argc, argv) != 0) {
+			if (parse_long_thing(&cl, arg, &i, argc, argv) != 0) {
 				error("invalid option '%s' (use -h for help)", arg);
-				strs_free(&cl.targets);
+				meow_list_free(&cl.targets);
 				return 1;
 			}
 			continue;
 		}
 		if (arg[0] == '-' && arg[1] != '\0') {
-			if (parse_short(&cl, arg, &i, argc, argv) != 0) {
-				strs_free(&cl.targets);
+			if (parse_short_thing(&cl, arg, &i, argc, argv) != 0) {
+				meow_list_free(&cl.targets);
 				return 1;
 			}
 			continue;
 		}
 		if (cl.op == 0 && cl.targets.n == 0) {
-			if (word_command(&cl, arg) == 0) {
+			if (english_command(&cl, arg) == 0) {
 				if (cl.op == 'n' || cl.op == 'a' || cl.op == 'f' || cl.op == 'H' || cl.op == 'D') {
 					if (i + 1 < argc && argv[i + 1][0] != '-' &&
 					    (cl.op != 'D' || strcmp(argv[i + 1], "apply") == 0)) {
@@ -643,21 +648,21 @@ int cli_main(int argc, char **argv) {
 				continue;
 			}
 		}
-		strs_add(&cl.targets, arg);
+		meow_list_add(&cl.targets, arg);
 	}
 	if (cl.op == 'h') {
-		print_help();
-		strs_free(&cl.targets);
+		show_help();
+		meow_list_free(&cl.targets);
 		return 0;
 	}
 	if (cl.op == 'V') {
 		printf("nya %s (pacman-compatible package manager)\n", NYA_VERSION);
-		strs_free(&cl.targets);
+		meow_list_free(&cl.targets);
 		return 0;
 	}
 	if (cl.op == 0) {
 		error("no operation specified (use -h for help)");
-		strs_free(&cl.targets);
+		meow_list_free(&cl.targets);
 		return 1;
 	}
 	if (cl.op == 'P') {
@@ -670,13 +675,13 @@ int cli_main(int argc, char **argv) {
 		if (geteuid() != 0 && dest_is_default) {
 			const char *sudobin = "sudo";
 			char sudobin_buf[64] = "sudo";
-			config *tmpc = config_discover();
+			config *tmpc = find_config_thing();
 			if (tmpc && tmpc->sudobin && *tmpc->sudobin) {
 				snprintf(sudobin_buf, sizeof sudobin_buf, "%s", tmpc->sudobin);
 				sudobin = sudobin_buf;
 			}
-			if (tmpc) config_free(tmpc);
-			char **args = xcalloc(argc + 2, sizeof *args);
+			if (tmpc) free_config_thing(tmpc);
+			char **args = gimme_zeroed_mem(argc + 2, sizeof *args);
 			args[0] = (char *)sudobin;
 			int ai;
 			for (ai = 0; ai < argc; ai++) args[ai + 1] = argv[ai];
@@ -684,35 +689,35 @@ int cli_main(int argc, char **argv) {
 			execvp(sudobin, args);
 			error("failed to elevate via '%s' (install it, or run nya as root)", sudobin);
 			free(args);
-			strs_free(&cl.targets);
+			meow_list_free(&cl.targets);
 			return 1;
 		}
-		int rc = do_read_paconfig(dest, pacpath);
-		strs_free(&cl.targets);
+		int rc = steal_pacman_config_file(dest, pacpath);
+		meow_list_free(&cl.targets);
 		return rc;
 	}
 	if (cl.save_key && cl.save_val) {
-		const char *path = cl.config_path ? cl.config_path : config_default_path();
+		const char *path = cl.config_path ? cl.config_path : default_config_path();
 		char dir[4096];
 		snprintf(dir, sizeof dir, "%s", path);
 		char *slash = strrchr(dir, '/');
 		if (slash) {
 			*slash = '\0';
-			mkdir_p(dir, 0755);
+			make_dirs_go_brrr(dir, 0755);
 		}
-		if (config_save_kv(path, cl.save_key, cl.save_val) != 0) {
+		if (save_config_thing(path, cl.save_key, cl.save_val) != 0) {
 			error("failed to save %s = %s to %s", cl.save_key, cl.save_val, path);
-			strs_free(&cl.targets);
+			meow_list_free(&cl.targets);
 			return 1;
 		}
 		if (strcmp(cl.save_key, "pkgorder") == 0) {
-			strs saved;
+			meow_list saved;
 			memset(&saved, 0, sizeof saved);
-			strs_split_ws(cl.save_val, &saved);
+			meow_list_split_ws(cl.save_val, &saved);
 			if (saved.n == 0) {
 				error("pkgorder must contain at least one source");
-				strs_free(&saved);
-				strs_free(&cl.targets);
+				meow_list_free(&saved);
+				meow_list_free(&cl.targets);
 				return 1;
 			}
 			int j;
@@ -723,131 +728,131 @@ int cli_main(int argc, char **argv) {
 					strcmp(saved.v[j], "nix") != 0 &&
 					strcmp(saved.v[j], "flatpak") != 0) {
 					error("invalid pkgorder source '%s' (must be repos, hosts, aur, nix, or flatpak)", saved.v[j]);
-					strs_free(&saved);
-					strs_free(&cl.targets);
+					meow_list_free(&saved);
+					meow_list_free(&cl.targets);
 					return 1;
 				}
 			}
-			strs_free(&saved);
+			meow_list_free(&saved);
 		}
 		msg("saved %s = %s in %s", cl.save_key, cl.save_val, path);
-		strs_free(&cl.targets);
+		meow_list_free(&cl.targets);
 		return 0;
 	}
 	config *c;
 	int generated = 0;
-	if (cl.config_path) c = config_load(cl.config_path, &generated);
-	else c = config_discover();
+	if (cl.config_path) c = load_config_thing(cl.config_path, &generated);
+	else c = find_config_thing();
 	if (!c) {
-		strs_free(&cl.targets);
+		meow_list_free(&cl.targets);
 		return 1;
 	}
 	(void)generated;
 	if (cl.root_ov) {
 		free(c->rootdir);
-		c->rootdir = xstrdup(cl.root_ov);
+		c->rootdir = dupe_string(cl.root_ov);
 	}
 	if (cl.dbpath_ov) {
 		free(c->dbpath);
-		c->dbpath = xstrdup(cl.dbpath_ov);
+		c->dbpath = dupe_string(cl.dbpath_ov);
 	}
-	if (cl.cachedir_ov && !strs_has(&c->cachedirs, cl.cachedir_ov)) strs_add(&c->cachedirs, cl.cachedir_ov);
+	if (cl.cachedir_ov && !meow_list_has(&c->cachedirs, cl.cachedir_ov)) meow_list_add(&c->cachedirs, cl.cachedir_ov);
 	if (cl.ignore.n) {
 		int j;
 		for (j = 0; j < cl.ignore.n; j++) {
-			if (!strs_has(&c->ignorepkg, cl.ignore.v[j])) strs_add(&c->ignorepkg, cl.ignore.v[j]);
+			if (!meow_list_has(&c->ignorepkg, cl.ignore.v[j])) meow_list_add(&c->ignorepkg, cl.ignore.v[j]);
 		}
 	}
 	if (cl.ignoregrp.n) {
 		int j;
 		for (j = 0; j < cl.ignoregrp.n; j++) {
-			if (!strs_has(&c->ignoregrp, cl.ignoregrp.v[j])) strs_add(&c->ignoregrp, cl.ignoregrp.v[j]);
+			if (!meow_list_has(&c->ignoregrp, cl.ignoregrp.v[j])) meow_list_add(&c->ignoregrp, cl.ignoregrp.v[j]);
 		}
 	}
 	char *rooted;
-	rooted = (char *)cfg_rooted(c, c->dbpath);
+	rooted = (char *)rooted_path(c, c->dbpath);
 	if (rooted != c->dbpath) {
 		free(c->dbpath);
-		c->dbpath = xstrdup(rooted);
+		c->dbpath = dupe_string(rooted);
 	}
-	strs rooted_cachedirs;
+	meow_list rooted_cachedirs;
 	memset(&rooted_cachedirs, 0, sizeof rooted_cachedirs);
 	int j;
 	for (j = 0; j < c->cachedirs.n; j++) {
-		rooted = (char *)cfg_rooted(c, c->cachedirs.v[j]);
-		strs_add(&rooted_cachedirs, rooted);
+		rooted = (char *)rooted_path(c, c->cachedirs.v[j]);
+		meow_list_add(&rooted_cachedirs, rooted);
 	}
-	strs_free(&c->cachedirs);
+	meow_list_free(&c->cachedirs);
 	c->cachedirs = rooted_cachedirs;
-	rooted = (char *)cfg_rooted(c, c->nyacache);
+	rooted = (char *)rooted_path(c, c->nyacache);
 	if (rooted != c->nyacache) {
 		free(c->nyacache);
-		c->nyacache = xstrdup(rooted);
+		c->nyacache = dupe_string(rooted);
 	}
-	if (c->logfile && *c->logfile) set_logfile(c->logfile);
-	g_noconfirm = cl.noconfirm;
-	g_overwrite = cl.overwrite;
-	if (cl.cclean > 0 && cl.targets.n > 0) g_clean = 1;
-	g_prune = cl.prune;
-	if (cl.op == 'B') g_rebuild = 1;
+	if (c->logfile && *c->logfile) set_log_thing(c->logfile);
+	g_no_questions = cl.noconfirm;
+	g_yolo_mode = cl.overwrite;
+	if (cl.cclean > 0 && cl.targets.n > 0) g_no_cache = 1;
+	g_prune_orphans = cl.prune;
+	if (cl.op == 'B') g_rebuild_unused = 1;
 
-	if (g_user_mode) {
+	if (g_tiny_user_mode) {
 		warn("--user mode: installing to ~/.local (user apps only, NOT root/system tools!)");
 		const char *home = getenv("HOME");
 		if (!home || !*home) {
 			error("--user requires $HOME to be set");
-			config_free(c);
-			strs_free(&cl.targets);
+			free_config_thing(c);
+			meow_list_free(&cl.targets);
 			return 1;
 		}
-		g_user_prefix = xstrdup(home);
+		g_user_home = dupe_string(home);
 		char user_root[4096];
 		snprintf(user_root, sizeof user_root, "%s/.local", home);
 		free(c->rootdir);
-		c->rootdir = xstrdup(user_root);
+		c->rootdir = dupe_string(user_root);
 		char user_db[4096];
 		snprintf(user_db, sizeof user_db, "%s/.local/share/nya", home);
 		free(c->dbpath);
-		c->dbpath = xstrdup(user_db);
-		strs_free(&c->cachedirs);
+		c->dbpath = dupe_string(user_db);
+		meow_list_free(&c->cachedirs);
 		char user_cache[4096];
 		snprintf(user_cache, sizeof user_cache, "%s/.cache/nya", home);
-		strs_add(&c->cachedirs, user_cache);
+		meow_list_add(&c->cachedirs, user_cache);
 		char user_nyacache[4096];
 		snprintf(user_nyacache, sizeof user_nyacache, "%s/.cache/nya", home);
 		free(c->nyacache);
-		c->nyacache = xstrdup(user_nyacache);
+		c->nyacache = dupe_string(user_nyacache);
 		char user_log[4096];
 		snprintf(user_log, sizeof user_log, "%s/.cache/nya/nya.log", home);
 		free(c->logfile);
-		c->logfile = xstrdup(user_log);
-		set_logfile(c->logfile);
+		c->logfile = dupe_string(user_log);
+		set_log_thing(c->logfile);
 
-		mkdir_p(c->dbpath, 0755);
-		mkdir_p(c->nyacache, 0755);
+		make_dirs_go_brrr(c->dbpath, 0755);
+		make_dirs_go_brrr(c->nyacache, 0755);
 		char user_bin[4096];
 		snprintf(user_bin, sizeof user_bin, "%s/.local/bin", home);
-		mkdir_p(user_bin, 0755);
+		make_dirs_go_brrr(user_bin, 0755);
 
 		if (access(c->nyacache, W_OK) != 0) {
 			warn("cache %s is not writable (root-owned?), using /tmp fallback", c->nyacache);
 			char fallback[4096];
 			snprintf(fallback, sizeof fallback, "/tmp/nya-cache-%d", (int)getuid());
-			rm_rf(fallback);
-			mkdir_p(fallback, 0755);
+			yeet_path(fallback);
+			make_dirs_go_brrr(fallback, 0755);
 			free(c->nyacache);
-			c->nyacache = xstrdup(fallback);
-			strs_free(&c->cachedirs);
-			strs_add(&c->cachedirs, c->nyacache);
+			c->nyacache = dupe_string(fallback);
+			meow_list_free(&c->cachedirs);
+			meow_list_add(&c->cachedirs, c->nyacache);
 		}
 	}
 	if (cl.op == 'c') {
-		print_config(c);
-		config_free(c);
-		strs_free(&cl.targets);
+		show_config(c);
+		free_config_thing(c);
+		meow_list_free(&cl.targets);
 		return 0;
 	}
-	if (!g_user_mode && geteuid() != 0 && strcmp(c->rootdir, "/") == 0) {
+	if (!g_tiny_user_mode && geteuid() != 0 && strcmp(c->rootdir, "/") == 0) {
 		int need_root = 0;
 		if (cl.op == 'R' || cl.op == 'U') need_root = 1;
 		else if (cl.op == 'S') need_root = cl.y || cl.u || cl.cclean > 0 || (cl.targets.n > 0 && !cl.s && cl.i == 0);
@@ -857,7 +862,7 @@ int cli_main(int argc, char **argv) {
 		else if (cl.op == 'W') need_root = 1;  
 		else if (cl.op == 'X') need_root = 1;  
 		if (need_root) {
-			char **args = xcalloc(argc + 2, sizeof *args);
+			char **args = gimme_zeroed_mem(argc + 2, sizeof *args);
 			args[0] = c->sudobin;
 			int ai;
 			for (ai = 0; ai < argc; ai++) args[ai + 1] = argv[ai];
@@ -865,8 +870,8 @@ int cli_main(int argc, char **argv) {
 			execvp(c->sudobin, args);
 			error("failed to elevate via '%s' (install it, or run nya as root)", c->sudobin);
 			free(args);
-			config_free(c);
-			strs_free(&cl.targets);
+			free_config_thing(c);
+			meow_list_free(&cl.targets);
 			return 1;
 		}
 	}
@@ -905,21 +910,21 @@ int cli_main(int argc, char **argv) {
 	}
 	if (needs_dbs) {
 		if (load_mode == 1) {
-			db_load_all_light(c);  
+			load_everything_light(c);
 		} else if (load_mode == 2) {
-			db_load_local(c);
+			load_local_db(c);
 		} else if (load_mode == 3) {
-			db_load_local_light(c);
+			load_local_db_light(c);
 		} else if (load_mode == 4) {
-			db_load_sync_all(c);
-			db_load_local_light(c);
+			load_all_sync_dbs(c);
+			load_local_db_light(c);
 		} else if (load_mode == 5) {
-			db_load_sync_all(c);
-			db_load_local(c);
+			load_all_sync_dbs(c);
+			load_local_db(c);
 		} else {
-			db_load_all(c);
+			load_everything(c);
 		}
-		db_check_corruption(c);
+		check_db_corruption(c);
 	}
 	int rc = 0;
 	switch (cl.op) {
@@ -928,41 +933,41 @@ int cli_main(int argc, char **argv) {
 			if (cl.targets.n == 0) {
 				error("no path specified");
 				rc = 1;
-			} else rc = do_owns(c, cl.targets.v[0]);
+			} else rc = owns_stuff(c, cl.targets.v[0]);
 		} else if (cl.i > 0) {
 			if (cl.targets.n == 0) {
 				error("no package specified");
 				rc = 1;
-			} else rc = do_info(c, (const char **)cl.targets.v, cl.targets.n, 1, cl.i > 1);
+			} else rc = info_stuff(c, (const char **)cl.targets.v, cl.targets.n, 1, cl.i > 1);
 		} else if (cl.l) {
 			if (cl.targets.n == 0) {
-				strs all;
+				meow_list all;
 				memset(&all, 0, sizeof all);
-				for (j = 0; j < g_nlocal; j++) strs_add(&all, g_local[j]->name);
-				rc = do_files(c, (const char **)all.v, all.n);
-				strs_free(&all);
-			} else rc = do_files(c, (const char **)cl.targets.v, cl.targets.n);
+				for (j = 0; j < g_n_installed; j++) meow_list_add(&all, g_installed_pkgs[j]->name);
+				rc = files_stuff(c, (const char **)all.v, all.n);
+				meow_list_free(&all);
+			} else rc = files_stuff(c, (const char **)cl.targets.v, cl.targets.n);
 		} else if (cl.k > 0) {
 			if (cl.targets.n == 0) {
-				strs all;
+				meow_list all;
 				memset(&all, 0, sizeof all);
-				for (j = 0; j < g_nlocal; j++) strs_add(&all, g_local[j]->name);
-				rc = do_check(c, (const char **)all.v, all.n, cl.k > 1);
-				strs_free(&all);
-			} else rc = do_check(c, (const char **)cl.targets.v, cl.targets.n, cl.k > 1);
+				for (j = 0; j < g_n_installed; j++) meow_list_add(&all, g_installed_pkgs[j]->name);
+				rc = check_stuff(c, (const char **)all.v, all.n, cl.k > 1);
+				meow_list_free(&all);
+			} else rc = check_stuff(c, (const char **)cl.targets.v, cl.targets.n, cl.k > 1);
 		} else if (cl.s) {
 			rc = 0;
-			do_search(c, (const char **)cl.targets.v, cl.targets.n, 1);
+			search_stuff(c, (const char **)cl.targets.v, cl.targets.n, 1);
 		} else if (cl.u) {
-			rc = do_list(c, 0, 0, 0, 0, 1);
+			rc = list_stuff(c, 0, 0, 0, 0, 1);
 		} else {
-			rc = do_list(c, cl.m, cl.d, cl.e, cl.t, 0);
+			rc = list_stuff(c, cl.m, cl.d, cl.e, cl.t, 0);
 		}
 		break;
 	}
 	case 'S': {
 		if (cl.cclean > 0 && cl.targets.n == 0) {
-			rc = do_clean(c, cl.cclean > 1);
+			rc = clean_stuff(c, cl.cclean > 1);
 			break;
 		}
 		if (cl.s) {
@@ -972,18 +977,18 @@ int cli_main(int argc, char **argv) {
 				break;
 			}
 			rc = 0;
-			do_search(c, (const char **)cl.targets.v, cl.targets.n, 0);
+			search_stuff(c, (const char **)cl.targets.v, cl.targets.n, 0);
 			if (c->searchhost >= 0 ? c->searchhost : 1) {
-				host_search(c, (const char **)cl.targets.v, cl.targets.n);
+				search_hosts(c, (const char **)cl.targets.v, cl.targets.n);
 			}
 			if (c->searchaur >= 0 ? c->searchaur : c->aur) {
-				aur_search_any(c, (const char **)cl.targets.v, cl.targets.n);
+				search_aur_any(c, (const char **)cl.targets.v, cl.targets.n);
 			}
 			if (c->searchnix > 0) {
-				nix_search_any(c, (const char **)cl.targets.v, cl.targets.n);
+				search_nix_any(c, (const char **)cl.targets.v, cl.targets.n);
 			}
 			if (c->searchflatpak > 0) {
-				fp_search(c, (const char **)cl.targets.v, cl.targets.n);
+				search_flatpak(c, (const char **)cl.targets.v, cl.targets.n);
 			}
 			break;
 		}
@@ -993,13 +998,13 @@ int cli_main(int argc, char **argv) {
 				rc = 1;
 				break;
 			}
-			rc = do_info(c, (const char **)cl.targets.v, cl.targets.n, 0, cl.i > 1);
+			rc = info_stuff(c, (const char **)cl.targets.v, cl.targets.n, 0, cl.i > 1);
 			break;
 		}
 		if (cl.y) {
-			rc = refresh_dbs(c, 1);
+			rc = refresh_the_databases(c, 1);
 			if (rc != 0) break;
-			reload_dbs(c);
+			reload_the_databases(c);
 			if (!cl.u && cl.targets.n == 0) break;
 		}
 		if (cl.u) {
@@ -1008,16 +1013,16 @@ int cli_main(int argc, char **argv) {
 				rc = 1;
 				break;
 			}
-			txn t;
-			txn_init(&t, c);
-			if (txn_build_upgrade(c, &t) != 0) {
-				txn_free(&t);
+			meow_txn t;
+			start_txn_thing(&t, c);
+			if (plan_upgrade(c, &t) != 0) {
+				free_txn_thing(&t);
 				rc = 1;
 				break;
 			}
 			if (cl.aurup && c->aur) {
-				if (aur_update(c, &t) != 0) {
-					txn_free(&t);
+				if (update_aur_stuff(c, &t) != 0) {
+					free_txn_thing(&t);
 					rc = 1;
 					break;
 				}
@@ -1025,23 +1030,23 @@ int cli_main(int argc, char **argv) {
 			if (load_mode == 4 && t.nadd > 0) {
 				/* The transaction needs the file owner map for conflict
 				 * checks; load it only when there is work to do. */
-				db_load_local(c);
+				load_local_db(c);
 			}
 			if (t.nadd == 0 && t.nrm == 0) {
 				msg("there is nothing to do mreow~");
-				txn_free(&t);
+				free_txn_thing(&t);
 			} else {
-				rc = txn_run(c, &t, 2);
+				rc = send_it(c, &t, 2);
 			}
-			if (rc == 0) host_update(c, NULL, 0);
-			if (rc == 0) fp_update(c);
+			if (rc == 0) update_hosts(c, NULL, 0);
+			if (rc == 0) update_flatpak(c);
 			if (rc == 0 && c->declarative) {
 				char dcfg[4096];
 				if (c->rootdir && strcmp(c->rootdir, "/") == 0) snprintf(dcfg, sizeof dcfg, "%s", "/nya/config.nya");
 				else snprintf(dcfg, sizeof dcfg, "%s/nya/config.nya", c->rootdir ? c->rootdir : "/");
-				if (is_file(dcfg)) {
+				if (is_a_file(dcfg)) {
 					msg("applying declarative configuration...");
-					int drc = do_declarative(c);
+					int drc = apply_declarative_stuff(c);
 					if (drc != 0) rc = drc;
 				}
 			}
@@ -1052,57 +1057,57 @@ int cli_main(int argc, char **argv) {
 			rc = 1;
 			break;
 		}
-		txn t;
-		txn_init(&t, c);
-		strs notfound;
+		meow_txn t;
+		start_txn_thing(&t, c);
+		meow_list notfound;
 		memset(&notfound, 0, sizeof notfound);
-		if (txn_build_install(c, (const char **)cl.targets.v, cl.targets.n, &t, &notfound) != 0) {
-			txn_free(&t);
-			strs_free(&notfound);
+		if (plan_install(c, (const char **)cl.targets.v, cl.targets.n, &t, &notfound) != 0) {
+			free_txn_thing(&t);
+			meow_list_free(&notfound);
 			rc = 1;
 			break;
 		}
 		if (notfound.n > 0) {
 
-			if (fp_available()) {
-				char **fpargs = xcalloc(notfound.n + 2, sizeof *fpargs);
+			if (flatpak_is_here()) {
+				char **fpargs = gimme_zeroed_mem(notfound.n + 2, sizeof *fpargs);
 				fpargs[0] = "install";
 				for (j = 0; j < notfound.n; j++) fpargs[j + 1] = notfound.v[j];
-				if (fp_run(notfound.n + 1, fpargs) != 0) {
+				if (run_flatpak(notfound.n + 1, fpargs) != 0) {
 					for (j = 0; j < notfound.n; j++) error("target not found: %s", notfound.v[j]);
 					free(fpargs);
-					txn_free(&t);
-					strs_free(&notfound);
+					free_txn_thing(&t);
+					meow_list_free(&notfound);
 					rc = 1;
 					break;
 				}
 				free(fpargs);
 			} else {
 				for (j = 0; j < notfound.n; j++) error("target not found: %s", notfound.v[j]);
-				txn_free(&t);
-				strs_free(&notfound);
+				free_txn_thing(&t);
+				meow_list_free(&notfound);
 				rc = 1;
 				break;
 			}
 		}
-		strs_free(&notfound);
+		meow_list_free(&notfound);
 		if (t.nadd == 0 && t.nrm == 0) {
 
-			txn_free(&t);
+			free_txn_thing(&t);
 			rc = 0;
 			break;
 		}
 		if (cl.w) {
-			if (txn_prepare(c, &t) != 0 || txn_download(c, &t) != 0) {
-				txn_free(&t);
+			if (prepare_txn_thing(c, &t) != 0 || download_txn_things(c, &t) != 0) {
+				free_txn_thing(&t);
 				rc = 1;
 				break;
 			}
-			txn_free(&t);
+			free_txn_thing(&t);
 			break;
 		}
 		{
-		rc = txn_run(c, &t, 0);
+		rc = send_it(c, &t, 0);
 		}
 		break;
 	}
@@ -1112,47 +1117,47 @@ int cli_main(int argc, char **argv) {
 			rc = 1;
 			break;
 		}
-		txn t;
-		txn_init(&t, c);
-		strs notfound;
+		meow_txn t;
+		start_txn_thing(&t, c);
+		meow_list notfound;
 		memset(&notfound, 0, sizeof notfound);
-		if (txn_build_remove(c, (const char **)cl.targets.v, cl.targets.n, cl.s, cl.n, cl.cclean > 0, cl.u, &t, &notfound) != 0) {
-			txn_free(&t);
-			strs_free(&notfound);
+		if (plan_remove(c, (const char **)cl.targets.v, cl.targets.n, cl.s, cl.n, cl.cclean > 0, cl.u, &t, &notfound) != 0) {
+			free_txn_thing(&t);
+			meow_list_free(&notfound);
 			rc = 1;
 			break;
 		}
 		if (notfound.n > 0) {
 
-			if (fp_available()) {
-				char **fpargs = xcalloc(notfound.n + 2, sizeof *fpargs);
+			if (flatpak_is_here()) {
+				char **fpargs = gimme_zeroed_mem(notfound.n + 2, sizeof *fpargs);
 				fpargs[0] = "uninstall";
 				for (j = 0; j < notfound.n; j++) fpargs[j + 1] = notfound.v[j];
-				if (fp_run(notfound.n + 1, fpargs) != 0) {
+				if (run_flatpak(notfound.n + 1, fpargs) != 0) {
 					for (j = 0; j < notfound.n; j++) error("target not found: %s", notfound.v[j]);
 					free(fpargs);
-					txn_free(&t);
-					strs_free(&notfound);
+					free_txn_thing(&t);
+					meow_list_free(&notfound);
 					rc = 1;
 					break;
 				}
 				free(fpargs);
 			} else {
 				for (j = 0; j < notfound.n; j++) error("target not found: %s", notfound.v[j]);
-				txn_free(&t);
-				strs_free(&notfound);
+				free_txn_thing(&t);
+				meow_list_free(&notfound);
 				rc = 1;
 				break;
 			}
 		}
-		strs_free(&notfound);
+		meow_list_free(&notfound);
 		if (t.nadd == 0 && t.nrm == 0) {
 
-			txn_free(&t);
+			free_txn_thing(&t);
 			rc = 0;
 			break;
 		}
-		rc = txn_run(c, &t, 1);
+		rc = send_it(c, &t, 1);
 		break;
 	}
 	case 'U': {
@@ -1161,26 +1166,26 @@ int cli_main(int argc, char **argv) {
 			rc = 1;
 			break;
 		}
-		txn t;
-		txn_init(&t, c);
-		if (txn_build_install(c, (const char **)cl.targets.v, cl.targets.n, &t, NULL) != 0) {
-			txn_free(&t);
+		meow_txn t;
+		start_txn_thing(&t, c);
+		if (plan_install(c, (const char **)cl.targets.v, cl.targets.n, &t, NULL) != 0) {
+			free_txn_thing(&t);
 			rc = 1;
 			break;
 		}
-		rc = txn_run(c, &t, 0);
+		rc = send_it(c, &t, 0);
 		break;
 	}
 	case 'D': {
-		rc = do_declarative(c);
+		rc = apply_declarative_stuff(c);
 		break;
 	}
 	case 'M': {
-		rc = do_makeconf(c);
+		rc = make_conf_stuff(c);
 		break;
 	}
 	case 'B': {
-		rc = do_declarative(c);
+		rc = apply_declarative_stuff(c);
 		break;
 	}
 	case 'n': {
@@ -1197,7 +1202,7 @@ int cli_main(int argc, char **argv) {
 			                      strcmp(cl.word, "info") == 0 ||
 			                      strcmp(cl.word, "update") == 0);
 			if (nix_needs_root) {
-				char **args = xcalloc(argc + 2, sizeof *args);
+				char **args = gimme_zeroed_mem(argc + 2, sizeof *args);
 				args[0] = c->sudobin;
 				int ai;
 				for (ai = 0; ai < argc; ai++) args[ai + 1] = argv[ai];
@@ -1205,8 +1210,8 @@ int cli_main(int argc, char **argv) {
 				execvp(c->sudobin, args);
 				error("failed to elevate via '%s' (install it, or run nya as root)", c->sudobin);
 				free(args);
-				config_free(c);
-				strs_free(&cl.targets);
+				free_config_thing(c);
+				meow_list_free(&cl.targets);
 				return 1;
 			}
 		}
@@ -1214,14 +1219,14 @@ int cli_main(int argc, char **argv) {
 			if (cl.targets.n == 0) {
 				error("no search term specified");
 				rc = 1;
-			} else rc = nix_search(c, cl.targets.v[0]);
+			} else rc = search_nix(c, cl.targets.v[0]);
 		} else if (strcmp(cl.word, "info") == 0) {
 			if (cl.targets.n == 0) {
 				error("no package specified");
 				rc = 1;
-			} else rc = nix_info(c, cl.targets.v[0]);
+			} else rc = nix_info_thing(c, cl.targets.v[0]);
 		} else if (strcmp(cl.word, "update") == 0) {
-			rc = nix_update(c);
+			rc = update_nix(c);
 		} else if (strcmp(cl.word, "install") == 0) {
 			if (cl.targets.n == 0) {
 				error("no package specified");
@@ -1229,7 +1234,7 @@ int cli_main(int argc, char **argv) {
 			} else {
 				int j;
 				for (j = 0; j < cl.targets.n; j++) {
-					if (nix_install(c, cl.targets.v[j]) != 0) rc = 1;
+					if (install_nix(c, cl.targets.v[j]) != 0) rc = 1;
 				}
 			}
 		} else {
@@ -1249,26 +1254,26 @@ int cli_main(int argc, char **argv) {
 				error("no search term specified");
 				rc = 1;
 			} else {
-			rc = aur_search_multi(c, (const char **)cl.targets.v, cl.targets.n);
+			rc = search_aur_multi(c, (const char **)cl.targets.v, cl.targets.n);
 		}
 		} else if (strcmp(cl.word, "info") == 0) {
 			if (cl.targets.n == 0) {
 				error("no package specified");
 				rc = 1;
-			} else rc = aur_info(c, cl.targets.v[0]);
+			} else rc = aur_info_thing(c, cl.targets.v[0]);
 		} else if (strcmp(cl.word, "install") == 0) {
-			txn t;
-			txn_init(&t, c);
+			meow_txn t;
+			start_txn_thing(&t, c);
 			int ok = 1;
 			for (j = 0; j < cl.targets.n; j++) {
-				if (aur_build_install(c, cl.targets.v[j], &t) != 0) {
+				if (build_install_aur(c, cl.targets.v[j], &t) != 0) {
 					ok = 0;
 					break;
 				}
 			}
-			if (ok && t.nadd > 0) rc = txn_run(c, &t, 0);
+			if (ok && t.nadd > 0) rc = send_it(c, &t, 0);
 			else {
-				txn_free(&t);
+				free_txn_thing(&t);
 				rc = ok ? 0 : 1;
 			}
 		} else {
@@ -1290,35 +1295,35 @@ int cli_main(int argc, char **argv) {
 				break;
 			}
 			for (j = 0; j < cl.targets.n; j++) {
-				if (host_install(c, cl.targets.v[j]) != 0) rc = 1;
+				if (install_host_thing(c, cl.targets.v[j]) != 0) rc = 1;
 			}
 		} else if (strcmp(cl.word, "update") == 0) {
-			rc = host_update(c, (const char **)cl.targets.v, cl.targets.n);
+			rc = update_hosts(c, (const char **)cl.targets.v, cl.targets.n);
 		} else if (strcmp(cl.word, "remove") == 0) {
 			if (cl.targets.n == 0) {
 				error("no host specified");
 				rc = 1;
 				break;
 			}
-			txn t;
-			txn_init(&t, c);
-			strs notfound;
+			meow_txn t;
+			start_txn_thing(&t, c);
+			meow_list notfound;
 			memset(&notfound, 0, sizeof notfound);
-			if (txn_build_remove(c, (const char **)cl.targets.v, cl.targets.n, 0, 0, 0, 0, &t, &notfound) != 0) {
-				txn_free(&t);
-				strs_free(&notfound);
+			if (plan_remove(c, (const char **)cl.targets.v, cl.targets.n, 0, 0, 0, 0, &t, &notfound) != 0) {
+				free_txn_thing(&t);
+				meow_list_free(&notfound);
 				rc = 1;
 				break;
 			}
 			if (notfound.n > 0) {
 				for (j = 0; j < notfound.n; j++) error("target not found: %s", notfound.v[j]);
-				txn_free(&t);
-				strs_free(&notfound);
+				free_txn_thing(&t);
+				meow_list_free(&notfound);
 				rc = 1;
 				break;
 			}
-			strs_free(&notfound);
-			rc = txn_run(c, &t, 1);
+			meow_list_free(&notfound);
+			rc = send_it(c, &t, 1);
 		} else {
 			error("unknown host operation '%s'", cl.word);
 			rc = 1;
@@ -1331,27 +1336,27 @@ int cli_main(int argc, char **argv) {
 			rc = 1;
 			break;
 		}
-		char **args = xcalloc(cl.targets.n + 2, sizeof *args);
+		char **args = gimme_zeroed_mem(cl.targets.n + 2, sizeof *args);
 		args[0] = (char *)cl.word;
 		for (j = 0; j < cl.targets.n; j++) args[j + 1] = cl.targets.v[j];
-		rc = fp_run(cl.targets.n + 1, args);
+		rc = run_flatpak(cl.targets.n + 1, args);
 		free(args);
 		break;
 	}
 	case 'W': {
-		rc = do_read_pkg(c);
+		rc = save_world_stuff(c);
 		break;
 	}
 	case 'X': {
-		rc = do_remove_unneeded(c);
+		rc = yeet_unneeded_stuff(c);
 		break;
 	}
 	default:
 		error("no operation specified (use -h for help)");
 		rc = 1;
 	}
-	config_free(c);
-	strs_free(&cl.targets);
+	free_config_thing(c);
+	meow_list_free(&cl.targets);
 
 	if (rc == 0) printf("\n%s:3 mreow~ %soperation succeeded!\n", col_green(), col_reset());
 	return rc;

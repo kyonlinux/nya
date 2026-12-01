@@ -1,8 +1,12 @@
+// net.c — libcurl does the actual internet. we just hold its coffee,
+// draw the progress bar, and check the hashes. meow.
+
 #include "nya.h"
 #include <curl/curl.h>
 #include <time.h>
 
-static void set_proxy(CURL *h) {
+// yes, we respect your proxy env vars. you're welcome, corporate cat.
+static void use_the_proxy(CURL *h) {
 	const char *p = getenv("https_proxy");
 	if (!p || !*p) p = getenv("HTTPS_PROXY");
 	if (!p || !*p) p = getenv("http_proxy");
@@ -12,7 +16,7 @@ static void set_proxy(CURL *h) {
 	if (p && *p) curl_easy_setopt(h, CURLOPT_PROXY, p);
 }
 
-static CURL *easy_new(const char *url) {
+static CURL *new_curl_thing(const char *url) {
 	CURL *h = curl_easy_init();
 	if (!h) return NULL;
 	curl_easy_setopt(h, CURLOPT_URL, url);
@@ -23,7 +27,7 @@ static CURL *easy_new(const char *url) {
 	curl_easy_setopt(h, CURLOPT_TIMEOUT, 900L);
 	curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
-	set_proxy(h);
+	use_the_proxy(h);
 	return h;
 }
 
@@ -31,14 +35,14 @@ typedef struct {
 	char *data;
 	long len;
 	long cap;
-} membuf;
+} memory_bucket;
 
-static size_t mem_cb(void *ptr, size_t sz, size_t nm, void *ud) {
-	membuf *m = ud;
+static size_t memory_callback(void *ptr, size_t sz, size_t nm, void *ud) {
+	memory_bucket *m = ud;
 	size_t n = sz * nm;
 	if (m->len + n + 1 > m->cap) {
 		while (m->len + n + 1 > m->cap) m->cap = m->cap ? m->cap * 2 : 65536;
-		m->data = xrealloc(m->data, m->cap);
+		m->data = grow_mem(m->data, m->cap);
 	}
 	memcpy(m->data + m->len, ptr, n);
 	m->len += n;
@@ -48,12 +52,12 @@ static size_t mem_cb(void *ptr, size_t sz, size_t nm, void *ud) {
 
 static int dl_url_tmo(config *c, const char *url, char **data, long *len, long tmo) {
 	(void)c;
-	CURL *h = easy_new(url);
+	CURL *h = new_curl_thing(url);
 	if (!h) return -1;
 	if (tmo > 0) curl_easy_setopt(h, CURLOPT_TIMEOUT, tmo);
-	membuf m;
+	memory_bucket m;
 	memset(&m, 0, sizeof m);
-	curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, mem_cb);
+	curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, memory_callback);
 	curl_easy_setopt(h, CURLOPT_WRITEDATA, &m);
 	CURLcode rc = curl_easy_perform(h);
 	curl_easy_cleanup(h);
@@ -61,22 +65,22 @@ static int dl_url_tmo(config *c, const char *url, char **data, long *len, long t
 		free(m.data);
 		return -1;
 	}
-	*data = m.data ? m.data : xstrdup("");
+	*data = m.data ? m.data : dupe_string("");
 	*len = m.len;
 	return 0;
 }
 
-int dl_url(config *c, const char *url, char **data, long *len) {
+int download_memory(config *c, const char *url, char **data, long *len) {
 	return dl_url_tmo(c, url, data, len, 0);
 }
 
-int dl_url_quick(config *c, const char *url, char **data, long *len, long tmo) {
+int download_memory_quick(config *c, const char *url, char **data, long *len, long tmo) {
 	return dl_url_tmo(c, url, data, len, tmo);
 }
 
-int dl_url_file(config *c, const char *url, const char *dest) {
+int download_to_file(config *c, const char *url, const char *dest) {
 	(void)c;
-	CURL *h = easy_new(url);
+	CURL *h = new_curl_thing(url);
 	if (!h) return -1;
 	FILE *f = fopen(dest, "wb");
 	if (!f) {
@@ -94,27 +98,27 @@ int dl_url_file(config *c, const char *url, const char *dest) {
 	return 0;
 }
 
-typedef struct pj {
-	dl *d;
+typedef struct parallel_job {
+	download_job *d;
 	CURL *easy;
 	FILE *fp;
-	membuf mem;
+	memory_bucket mem;
 	int urlidx;
 	int err;
 	long long dlnow;
 	long long dltotal;
-} pj;
+} parallel_job;
 
-static size_t pj_write(void *ptr, size_t sz, size_t nm, void *ud) {
-	pj *j = ud;
+static size_t parallel_write(void *ptr, size_t sz, size_t nm, void *ud) {
+	parallel_job *j = ud;
 	size_t n = sz * nm;
 	if (j->d->dest) {
 		return fwrite(ptr, sz, nm, j->fp);
 	}
-	membuf *m = &j->mem;
+	memory_bucket *m = &j->mem;
 	if (m->len + n + 1 > m->cap) {
 		while (m->len + n + 1 > m->cap) m->cap = m->cap ? m->cap * 2 : 65536;
-		m->data = xrealloc(m->data, m->cap);
+		m->data = grow_mem(m->data, m->cap);
 	}
 	memcpy(m->data + m->len, ptr, n);
 	m->len += n;
@@ -122,10 +126,10 @@ static size_t pj_write(void *ptr, size_t sz, size_t nm, void *ud) {
 	return n;
 }
 
-static pj *prog_active = NULL;
+static parallel_job *prog_active = NULL;
 
-static int prog_cb(void *ud, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
-	pj *j = ud;
+static int progress_callback(void *ud, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+	parallel_job *j = ud;
 	(void)ultotal;
 	(void)ulnow;
 	j->dlnow = dlnow;
@@ -139,7 +143,7 @@ static const char *url_basename(const char *u) {
 	return s ? s + 1 : (u ? u : "");
 }
 
-static int draw_progress(pj *js, int n) {
+static int draw_download_progress(parallel_job *js, int n) {
 	static long long last_us = -1;
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -168,18 +172,18 @@ static int draw_progress(pj *js, int n) {
 	return 1;
 }
 
-static void clear_progress(void) {
+static void clear_download_progress(void) {
 	fprintf(stderr, "\r\033[K");
 	fflush(stderr);
 }
 
-static void pj_setup(pj *j) {
-	j->easy = easy_new(j->d->urls[j->urlidx]);
-	curl_easy_setopt(j->easy, CURLOPT_WRITEFUNCTION, pj_write);
+static void setup_parallel_job(parallel_job *j) {
+	j->easy = new_curl_thing(j->d->urls[j->urlidx]);
+	curl_easy_setopt(j->easy, CURLOPT_WRITEFUNCTION, parallel_write);
 	curl_easy_setopt(j->easy, CURLOPT_WRITEDATA, j);
 	curl_easy_setopt(j->easy, CURLOPT_PRIVATE, j);
 	curl_easy_setopt(j->easy, CURLOPT_NOPROGRESS, 0L);
-	curl_easy_setopt(j->easy, CURLOPT_XFERINFOFUNCTION, prog_cb);
+	curl_easy_setopt(j->easy, CURLOPT_XFERINFOFUNCTION, progress_callback);
 	curl_easy_setopt(j->easy, CURLOPT_XFERINFODATA, j);
 	j->dlnow = 0;
 	j->dltotal = 0;
@@ -189,7 +193,7 @@ static void pj_setup(pj *j) {
 		char *slash = strrchr(parent, '/');
 		if (slash) {
 			*slash = '\0';
-			mkdir_p(parent, 0755);
+			make_dirs_go_brrr(parent, 0755);
 		}
 		j->fp = fopen(j->d->dest, "wb");
 		if (!j->fp) {
@@ -199,7 +203,7 @@ static void pj_setup(pj *j) {
 	}
 }
 
-static void pj_finish(pj *j) {
+static void finish_parallel_job(parallel_job *j) {
 	if (j->easy) {
 		curl_easy_cleanup(j->easy);
 		j->easy = NULL;
@@ -210,12 +214,13 @@ static void pj_finish(pj *j) {
 	}
 }
 
-int dl_parallel(config *c, dl *jobs, int n) {
+// curl multi: many downloads, one progress bar, zero patience.
+int download_many(config *c, download_job *jobs, int n) {
 	(void)c;
 	if (n == 0) return 0;
 	CURLM *m = curl_multi_init();
 	if (!m) return -1;
-	pj *js = xcalloc(n, sizeof *js);
+	parallel_job *js = gimme_zeroed_mem(n, sizeof *js);
 	int i;
 	int alive = 0;
 	int tty = isatty(fileno(stderr));
@@ -228,12 +233,12 @@ int dl_parallel(config *c, dl *jobs, int n) {
 			snprintf(jobs[i].err, sizeof jobs[i].err, "no servers configured");
 			continue;
 		}
-		pj_setup(&js[i]);
+		setup_parallel_job(&js[i]);
 		if (!js[i].easy || (jobs[i].dest && !js[i].fp)) {
 			jobs[i].ok = 0;
 			snprintf(jobs[i].err, sizeof jobs[i].err, "failed to initialize download: %s",
 			         js[i].err ? strerror(js[i].err) : "unknown error");
-			pj_finish(&js[i]);
+			finish_parallel_job(&js[i]);
 			continue;
 		}
 		curl_multi_add_handle(m, js[i].easy);
@@ -246,7 +251,7 @@ int dl_parallel(config *c, dl *jobs, int n) {
 		int msgs;
 		while ((msg = curl_multi_info_read(m, &msgs)) != NULL) {
 			if (msg->msg != CURLMSG_DONE) continue;
-			pj *j = NULL;
+			parallel_job *j = NULL;
 			curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &j);
 			if (!j) continue;
 			curl_multi_remove_handle(m, msg->easy_handle);
@@ -259,22 +264,22 @@ int dl_parallel(config *c, dl *jobs, int n) {
 				if (j->d->dest) {
 					fflush(j->fp);
 				} else {
-					j->d->data = j->mem.data ? j->mem.data : xstrdup("");
+					j->d->data = j->mem.data ? j->mem.data : dupe_string("");
 					j->d->datalen = j->mem.len;
 					j->mem.data = NULL;
 					j->mem.len = j->mem.cap = 0;
 				}
 				alive--;
-				pj_finish(j);
+				finish_parallel_job(j);
 			} else if (j->urlidx + 1 < j->d->nurls) {
-				pj_finish(j);
+				finish_parallel_job(j);
 				j->urlidx++;
-				pj_setup(j);
+				setup_parallel_job(j);
 				if (!j->easy || (j->d->dest && !j->fp)) {
 					j->d->ok = 0;
 					snprintf(j->d->err, sizeof j->d->err, "failed to initialize download: %s",
 					         j->err ? strerror(j->err) : "unknown error");
-					pj_finish(j);
+					finish_parallel_job(j);
 					alive--;
 				} else {
 					curl_multi_add_handle(m, j->easy);
@@ -283,14 +288,14 @@ int dl_parallel(config *c, dl *jobs, int n) {
 				j->d->ok = 0;
 				snprintf(j->d->err, sizeof j->d->err, "download failed (curl %d, http %ld)", rc, code);
 				alive--;
-				pj_finish(j);
+				finish_parallel_job(j);
 			}
 		}
 		if (alive <= 0) break;
 		curl_multi_wait(m, NULL, 0, 100, NULL);
-		if (tty && draw_progress(js, n)) drew = 1;
+		if (tty && draw_download_progress(js, n)) drew = 1;
 	}
-	if (drew) clear_progress();
+	if (drew) clear_download_progress();
 	curl_multi_cleanup(m);
 	free(js);
 	int allok = 1;
@@ -300,40 +305,40 @@ int dl_parallel(config *c, dl *jobs, int n) {
 	return allok ? 0 : -1;
 }
 
-int dl_mirror(config *c, repo *r, const char *rel, const char *dest) {
+int download_from_mirror(config *c, repo *r, const char *rel, const char *dest) {
 	(void)c;
 	if (r->servers.n == 0) {
 		error("no servers configured for repository '%s'", r->name);
 		return -1;
 	}
-	dl d;
+	download_job d;
 	memset(&d, 0, sizeof d);
 	d.dest = dest;
-	d.urls = xcalloc(r->servers.n, sizeof(char *));
+	d.urls = gimme_zeroed_mem(r->servers.n, sizeof(char *));
 	int i;
 	for (i = 0; i < r->servers.n; i++) {
 		size_t sl = strlen(r->servers.v[i]);
 		int need = sl > 0 && r->servers.v[i][sl - 1] != '/';
-		char *u = xmalloc(sl + need + strlen(rel) + 1);
+		char *u = gimme_mem(sl + need + strlen(rel) + 1);
 		sprintf(u, "%s%s%s", r->servers.v[i], need ? "/" : "", rel);
 		d.urls[i] = u;
 		d.nurls++;
 	}
-	int rc = dl_parallel(c, &d, 1);
+	int rc = download_many(c, &d, 1);
 	for (i = 0; i < d.nurls; i++) free(d.urls[i]);
 	free(d.urls);
 	if (rc != 0 && d.err[0]) error("%s", d.err);
 	return rc;
 }
 
-int download_url(config *c, const char *url, const char *dest) {
-	dl d;
+int download_url_thing(config *c, const char *url, const char *dest) {
+	download_job d;
 	memset(&d, 0, sizeof d);
-	d.urls = xcalloc(1, sizeof(char *));
-	d.urls[0] = xstrdup(url);
+	d.urls = gimme_zeroed_mem(1, sizeof(char *));
+	d.urls[0] = dupe_string(url);
 	d.nurls = 1;
 	d.dest = dest;
-	int rc = dl_parallel(c, &d, 1);
+	int rc = download_many(c, &d, 1);
 	free(d.urls[0]);
 	free(d.urls);
 	if (rc != 0 && d.err[0]) error("%s", d.err);
@@ -341,46 +346,48 @@ int download_url(config *c, const char *url, const char *dest) {
 }
 
 int download_url_quiet(config *c, const char *url, const char *dest) {
-	dl d;
+	download_job d;
 	memset(&d, 0, sizeof d);
-	d.urls = xcalloc(1, sizeof(char *));
-	d.urls[0] = xstrdup(url);
+	d.urls = gimme_zeroed_mem(1, sizeof(char *));
+	d.urls[0] = dupe_string(url);
 	d.nurls = 1;
 	d.dest = dest;
-	int rc = dl_parallel(c, &d, 1);
+	int rc = download_many(c, &d, 1);
 	free(d.urls[0]);
 	free(d.urls);
 	return rc;
 }
 
-int cache_find(config *c, const char *filename, char *out, size_t n) {
+int find_in_cache(config *c, const char *filename, char *out, size_t n) {
 	int i;
 	for (i = 0; i < c->cachedirs.n; i++) {
 		snprintf(out, n, "%s/%s", c->cachedirs.v[i], filename);
-		if (is_file(out)) return 0;
+		if (is_a_file(out)) return 0;
 	}
 	return -1;
 }
 
-int pkg_verify_file(config *c, pkg *p, const char *path) {
+// sha-256 check. if the hash doesn't match, the file is a lie.
+int verify_pkg_file(config *c, pkg *p, const char *path) {
 	(void)c;
 	if (p->sha256sum && *p->sha256sum) {
 		char hex[65];
-		if (sha256_file(path, hex) == 0 && strcasecmp(hex, p->sha256sum) == 0) return 0;
+		if (hashy_file(path, hex) == 0 && strcasecmp(hex, p->sha256sum) == 0) return 0;
 		warn("checksum mismatch for %s", p->filename ? p->filename : p->name);
 		return -1;
 	}
 	return 0;
 }
-int download_pkg(config *c, pkg *p, char *outpath, size_t outlen) {
+// cache first, mirror second, verify always.
+int download_meowpkg(config *c, pkg *p, char *outpath, size_t outlen) {
 	char cached[4096];
-	if (p->filename && cache_find(c, p->filename, cached, sizeof cached) == 0) {
-		if (pkg_verify_file(c, p, cached) == 0) {
+	if (p->filename && find_in_cache(c, p->filename, cached, sizeof cached) == 0) {
+		if (verify_pkg_file(c, p, cached) == 0) {
 			snprintf(outpath, outlen, "%s", cached);
 			return 0;
 		}
 	}
-	repo *r = config_find_repo(c, p->repo);
+	repo *r = find_repo(c, p->repo);
 	if (!r) {
 		error("repository '%s' not configured", p->repo ? p->repo : "?");
 		return -1;
@@ -394,23 +401,23 @@ int download_pkg(config *c, pkg *p, char *outpath, size_t outlen) {
 		error("no cache directories configured");
 		return -1;
 	}
-	mkdir_p(c->cachedirs.v[0], 0755);
+	make_dirs_go_brrr(c->cachedirs.v[0], 0755);
 	snprintf(tmp, sizeof tmp, "%s/.nya-%s-%ld", c->cachedirs.v[0], p->filename ? p->filename : "pkg", (long)getpid());
-	dl d;
+	download_job d;
 	memset(&d, 0, sizeof d);
 	d.dest = tmp;
-	d.urls = xcalloc(r->servers.n, sizeof(char *));
+	d.urls = gimme_zeroed_mem(r->servers.n, sizeof(char *));
 	int i;
 	for (i = 0; i < r->servers.n; i++) {
 		size_t sl = strlen(r->servers.v[i]);
 		int need = sl > 0 && r->servers.v[i][sl - 1] != '/';
-		char *u = xmalloc(sl + need + strlen(p->filename) + 1);
+		char *u = gimme_mem(sl + need + strlen(p->filename) + 1);
 		sprintf(u, "%s%s%s", r->servers.v[i], need ? "/" : "", p->filename);
 		d.urls[i] = u;
 		d.nurls++;
 	}
-	if (g_verbose) msg("downloading %s", p->filename);
-	int rc = dl_parallel(c, &d, 1);
+	if (g_yapping) msg("downloading %s", p->filename);
+	int rc = download_many(c, &d, 1);
 	for (i = 0; i < d.nurls; i++) free(d.urls[i]);
 	free(d.urls);
 	if (rc != 0) {
@@ -419,7 +426,7 @@ int download_pkg(config *c, pkg *p, char *outpath, size_t outlen) {
 		error("failed to retrieve some files");
 		return -1;
 	}
-	if (pkg_verify_file(c, p, tmp) != 0) {
+	if (verify_pkg_file(c, p, tmp) != 0) {
 		unlink(tmp);
 		error("failed to retrieve some files");
 		return -1;

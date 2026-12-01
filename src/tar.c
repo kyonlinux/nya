@@ -1,3 +1,6 @@
+// tar.c — 512-byte blocks, octal numbers, GNU long names, and PAX records.
+// tar is a weird format but we love it anyway. handle L/K/x/g or long paths will eat you.
+
 #include "nya.h"
 
 static long long tar_num(const char *p, size_t len) {
@@ -17,15 +20,16 @@ static long long tar_num(const char *p, size_t len) {
 	return v;
 }
 
-void tar_init(tar_it *t, rd *r) {
+void tar_init(tar_walker *t, meow_reader *r) {
 	memset(t, 0, sizeof *t);
 	t->r = r;
 }
 
-static int read_exact(rd *r, void *buf, size_t n) {
+// read until we have exactly n bytes or die trying.
+static int read_exact(meow_reader *r, void *buf, size_t n) {
 	size_t off = 0;
 	while (off < n) {
-		long got = rd_read(r, (char *)buf + off, n - off);
+		long got = reader_read(r, (char *)buf + off, n - off);
 		if (got <= 0) return -1;
 		off += got;
 	}
@@ -63,7 +67,7 @@ static void pax_decode(char *s) {
 	*dst = '\0';
 }
 
-static void pax_apply(tar_it *t, const char *data, long len) {
+static void pax_apply(tar_walker *t, const char *data, long len) {
 	const char *p = data;
 	while (p < data + len) {
 		while (p < data + len && (*p == '\n')) p++;
@@ -100,6 +104,7 @@ static void pax_apply(tar_it *t, const char *data, long len) {
 	}
 }
 
+// no ../ escapes. this is the "don't let the package write to /etc/passwd" check.
 int tar_safe_path(const char *name, char *out, size_t n) {
 	const char *p = name;
 	while (*p == '/' || (p[0] == '.' && p[1] == '/')) p++;
@@ -137,24 +142,25 @@ int tar_safe_path(const char *name, char *out, size_t n) {
 	return 0;
 }
 
-static int skip_bytes(rd *r, long long n) {
+static int skip_bytes(meow_reader *r, long long n) {
 	char tmp[4096];
 	while (n > 0) {
 		long take = n > (long long)sizeof tmp ? (long long)sizeof tmp : n;
-		long got = rd_read(r, tmp, take);
+		long got = reader_read(r, tmp, take);
 		if (got <= 0) return -1;
 		n -= got;
 	}
 	return 0;
 }
 
-static int skip_pad(tar_it *t) {
+static int skip_pad(tar_walker *t) {
 	long pad = (512 - (t->last_size % 512)) % 512;
 	t->need_pad = 0;
 	return pad > 0 ? skip_bytes(t->r, pad) : 0;
 }
 
-int tar_next(tar_it *t, tar_entry *e) {
+// tar is 512-byte blocks and lies. handle L/K/x/g or long paths will eat you.
+int tar_next(tar_walker *t, tar_thing *e) {
 	unsigned char hdr[512];
 	if (t->remain > 0) {
 		long long skip = t->remain + ((512 - (t->remain % 512)) % 512);
@@ -224,7 +230,7 @@ int tar_next(tar_it *t, tar_entry *e) {
 			continue;
 		}
 		if (type == 'x' || type == 'g') {
-			char *data = xmalloc(size + 1);
+			char *data = gimme_mem(size + 1);
 			if (read_exact(t->r, data, size) != 0) {
 				free(data);
 				return -1;
@@ -261,19 +267,19 @@ int tar_next(tar_it *t, tar_entry *e) {
 	}
 }
 
-long tar_read(tar_it *t, void *buf, size_t n) {
+long tar_read(tar_walker *t, void *buf, size_t n) {
 	if (n > t->remain) n = t->remain;
 	if (n == 0) return 0;
-	long got = rd_read(t->r, buf, n);
+	long got = reader_read(t->r, buf, n);
 	if (got > 0) t->remain -= got;
 	return got;
 }
 
-void tar_skip(tar_it *t) {
+void tar_skip(tar_walker *t) {
 	char tmp[4096];
 	while (t->remain > 0) {
 		long n = t->remain > (long long)sizeof tmp ? (long long)sizeof tmp : t->remain;
-		long got = rd_read(t->r, tmp, n);
+		long got = reader_read(t->r, tmp, n);
 		if (got <= 0) break;
 		t->remain -= got;
 	}

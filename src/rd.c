@@ -1,3 +1,6 @@
+// rd.c — one reader interface for plain files, memory, gzip, zstd, and xz.
+// function pointers go brrr. this is C's version of "polymorphism" :3
+
 #include "nya.h"
 #include <zlib.h>
 #include <zstd.h>
@@ -6,11 +9,12 @@
 struct gz_rd;
 struct zst_rd;
 struct xz_rd;
-long gz_read(rd *r, void *buf, size_t n);
-long zst_read(rd *r, void *buf, size_t n);
-long xz_read(rd *r, void *buf, size_t n);
+long read_gzip(meow_reader *r, void *buf, size_t n);
+long read_zstd(meow_reader *r, void *buf, size_t n);
+long read_xz(meow_reader *r, void *buf, size_t n);
 
-long rd_read(rd *r, void *buf, size_t n) {
+// one function pointer to rule them all. this is C's version of a vtable.
+long reader_read(meow_reader *r, void *buf, size_t n) {
 	return r->read(r, buf, n);
 }
 
@@ -18,7 +22,7 @@ typedef struct {
 	int fd;
 } file_rd;
 
-static long file_read(rd *r, void *buf, size_t n) {
+static long read_plain_file(meow_reader *r, void *buf, size_t n) {
 	file_rd *f = r->ctx;
 	ssize_t got;
 	do {
@@ -27,13 +31,13 @@ static long file_read(rd *r, void *buf, size_t n) {
 	return got;
 }
 
-rd *rd_open_file(const char *path) {
+meow_reader *open_file_reader(const char *path) {
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) return NULL;
-	rd *r = xmalloc(sizeof *r);
-	file_rd *f = xmalloc(sizeof *f);
+	meow_reader *r = gimme_mem(sizeof *r);
+	file_rd *f = gimme_mem(sizeof *f);
 	f->fd = fd;
-	r->read = file_read;
+	r->read = read_plain_file;
 	r->ctx = f;
 	return r;
 }
@@ -44,7 +48,7 @@ typedef struct {
 	size_t pos;
 } mem_rd;
 
-static long mem_read(rd *r, void *buf, size_t n) {
+static long read_memory(meow_reader *r, void *buf, size_t n) {
 	mem_rd *m = r->ctx;
 	size_t avail = m->len - m->pos;
 	if (n > avail) n = avail;
@@ -53,27 +57,27 @@ static long mem_read(rd *r, void *buf, size_t n) {
 	return n;
 }
 
-rd *rd_open_mem(const void *data, size_t len) {
-	rd *r = xmalloc(sizeof *r);
-	mem_rd *m = xmalloc(sizeof *m);
+meow_reader *open_memory_reader(const void *data, size_t len) {
+	meow_reader *r = gimme_mem(sizeof *r);
+	mem_rd *m = gimme_mem(sizeof *m);
 	m->data = data;
 	m->len = len;
 	m->pos = 0;
-	r->read = mem_read;
+	r->read = read_memory;
 	r->ctx = m;
 	return r;
 }
 
-char *rd_read_all(rd *r, long *len) {
-	char *buf = xmalloc(65536);
+char *reader_read_all(meow_reader *r, long *len) {
+	char *buf = gimme_mem(65536);
 	long cap = 65536;
 	long n = 0;
 	for (;;) {
 		if (n == cap) {
 			cap *= 2;
-			buf = xrealloc(buf, cap);
+			buf = grow_mem(buf, cap);
 		}
-		long got = rd_read(r, buf + n, cap - n);
+		long got = reader_read(r, buf + n, cap - n);
 		if (got <= 0) break;
 		n += got;
 	}
@@ -88,7 +92,7 @@ struct gz_rd {
 	int eof;
 };
 
-long gz_read(rd *r, void *buf, size_t n) {
+long read_gzip(meow_reader *r, void *buf, size_t n) {
 	struct gz_rd *g = r->ctx;
 	z_stream *zs = &g->zs;
 	zs->next_out = buf;
@@ -124,11 +128,11 @@ long gz_read(rd *r, void *buf, size_t n) {
 	}
 }
 
-static rd *rd_open_gzip(const char *path) {
+static meow_reader *open_gzip_reader(const char *path) {
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) return NULL;
-	rd *r = xmalloc(sizeof *r);
-	struct gz_rd *g = xcalloc(1, sizeof *g);
+	meow_reader *r = gimme_mem(sizeof *r);
+	struct gz_rd *g = gimme_zeroed_mem(1, sizeof *g);
 	g->fd = fd;
 	if (inflateInit2(&g->zs, 15 + 16) != Z_OK) {
 		close(fd);
@@ -136,7 +140,7 @@ static rd *rd_open_gzip(const char *path) {
 		free(r);
 		return NULL;
 	}
-	r->read = gz_read;
+	r->read = read_gzip;
 	r->ctx = g;
 	return r;
 }
@@ -150,7 +154,7 @@ struct zst_rd {
 	int eof;
 };
 
-long zst_read(rd *r, void *buf, size_t n) {
+long read_zstd(meow_reader *r, void *buf, size_t n) {
 	struct zst_rd *z = r->ctx;
 	ZSTD_outBuffer ob = {buf, n, 0};
 	ZSTD_inBuffer ib = {z->in, z->inlen, z->inpos};
@@ -183,11 +187,11 @@ long zst_read(rd *r, void *buf, size_t n) {
 	return ob.pos;
 }
 
-static rd *rd_open_zstd(const char *path) {
+static meow_reader *open_zstd_reader(const char *path) {
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) return NULL;
-	rd *r = xmalloc(sizeof *r);
-	struct zst_rd *z = xcalloc(1, sizeof *z);
+	meow_reader *r = gimme_mem(sizeof *r);
+	struct zst_rd *z = gimme_zeroed_mem(1, sizeof *z);
 	z->fd = fd;
 	z->ds = ZSTD_createDStream();
 	if (!z->ds || ZSTD_initDStream(z->ds) == 0) {
@@ -197,7 +201,7 @@ static rd *rd_open_zstd(const char *path) {
 		free(r);
 		return NULL;
 	}
-	r->read = zst_read;
+	r->read = read_zstd;
 	r->ctx = z;
 	return r;
 }
@@ -209,7 +213,7 @@ struct xz_rd {
 	int eof;
 };
 
-long xz_read(rd *r, void *buf, size_t n) {
+long read_xz(meow_reader *r, void *buf, size_t n) {
 	struct xz_rd *x = r->ctx;
 	lzma_stream *ls = &x->ls;
 	ls->next_out = buf;
@@ -239,11 +243,11 @@ long xz_read(rd *r, void *buf, size_t n) {
 	return total;
 }
 
-static rd *rd_open_xz(const char *path) {
+static meow_reader *open_xz_reader(const char *path) {
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) return NULL;
-	rd *r = xmalloc(sizeof *r);
-	struct xz_rd *x = xcalloc(1, sizeof *x);
+	meow_reader *r = gimme_mem(sizeof *r);
+	struct xz_rd *x = gimme_zeroed_mem(1, sizeof *x);
 	x->fd = fd;
 	if (lzma_stream_decoder(&x->ls, UINT64_MAX, 0) != LZMA_OK) {
 		close(fd);
@@ -251,12 +255,13 @@ static rd *rd_open_xz(const char *path) {
 		free(r);
 		return NULL;
 	}
-	r->read = xz_read;
+	r->read = read_xz;
 	r->ctx = x;
 	return r;
 }
 
-rd *rd_open_compressed(const char *path) {
+// magic bytes tell us if it's gzip, zstd, xz, or just a sad plain tar.
+meow_reader *open_any_reader(const char *path) {
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) return NULL;
 	uint8_t magic[8];
@@ -266,39 +271,40 @@ rd *rd_open_compressed(const char *path) {
 	} while (got < 0 && errno == EINTR);
 	close(fd);
 	if (got < 0) return NULL;
-	rd *r = NULL;
+	meow_reader *r = NULL;
 	if (got >= 2 && magic[0] == 0x1f && magic[1] == 0x8b) {
-		r = rd_open_gzip(path);
+		r = open_gzip_reader(path);
 	} else if (got >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd) {
-		r = rd_open_zstd(path);
+		r = open_zstd_reader(path);
 	} else if (got >= 6 && magic[0] == 0xfd && magic[1] == 0x37 && magic[2] == 0x7a &&
 	           magic[3] == 0x58 && magic[4] == 0x5a && magic[5] == 0x00) {
-		r = rd_open_xz(path);
+		r = open_xz_reader(path);
 	} else {
-		r = rd_open_file(path);
+		r = open_file_reader(path);
 	}
 	return r;
 }
 
-void rd_close(rd *r) {
+// compare the function pointer to know which context to free. cursed but effective.
+void close_reader(meow_reader *r) {
 	if (!r) return;
-	if (r->read == file_read) {
+	if (r->read == read_plain_file) {
 		file_rd *f = r->ctx;
 		close(f->fd);
 		free(f);
-	} else if (r->read == mem_read) {
+	} else if (r->read == read_memory) {
 		free(r->ctx);
-	} else if (r->read == gz_read) {
+	} else if (r->read == read_gzip) {
 		struct gz_rd *g = r->ctx;
 		close(g->fd);
 		inflateEnd(&g->zs);
 		free(g);
-	} else if (r->read == zst_read) {
+	} else if (r->read == read_zstd) {
 		struct zst_rd *z = r->ctx;
 		close(z->fd);
 		ZSTD_freeDStream(z->ds);
 		free(z);
-	} else if (r->read == xz_read) {
+	} else if (r->read == read_xz) {
 		struct xz_rd *x = r->ctx;
 		close(x->fd);
 		lzma_end(&x->ls);

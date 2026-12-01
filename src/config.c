@@ -1,4 +1,9 @@
+// config.c — reads /nya/nya.conf and pretends to be pacman.conf.
+// [options] are global, [repo] sections are mirrors, Include is recursion. meow.
+
 #include "nya.h"
+
+#define hmm 3600 // one hour, in cat units
 
 void repo_free(repo *r) {
 	int i;
@@ -9,7 +14,7 @@ void repo_free(repo *r) {
 	free(r);
 }
 
-void config_free(config *c) {
+void free_config_thing(config *c) {
 	int i;
 	if (!c) return;
 	free(c->path);
@@ -22,42 +27,42 @@ void config_free(config *c) {
 	free(c->aurbase);
 	free(c->sudobin);
 	free(c->hostsrepo);
-	strs_free(&c->cachedirs);
-	strs_free(&c->holdpkg);
-	strs_free(&c->ignorepkg);
-	strs_free(&c->ignoregrp);
-	strs_free(&c->siglevel);
-	strs_free(&c->noupgrade);
-	strs_free(&c->pkgorder);
+	meow_list_free(&c->cachedirs);
+	meow_list_free(&c->holdpkg);
+	meow_list_free(&c->ignorepkg);
+	meow_list_free(&c->ignoregrp);
+	meow_list_free(&c->siglevel);
+	meow_list_free(&c->noupgrade);
+	meow_list_free(&c->pkgorder);
 	for (i = 0; i < c->nrepos; i++) repo_free(c->repos[i]);
 	free(c->repos);
 	free(c);
 }
 
-config *config_alloc(void) {
-	config *c = xcalloc(1, sizeof *c);
-	c->rootdir = xstrdup("/");
-	c->dbpath = xstrdup("/var/lib/pacman");
-	c->logfile = xstrdup("/var/log/nya.log");
-	c->arch = xstrdup("auto");
-	c->nyacache = xstrdup("/var/cache/nya");
-	strs_add(&c->cachedirs, "/var/cache/pacman/pkg");
-	c->nixchannel = xstrdup("nixpkgs-unstable");
-	c->aurbase = xstrdup("https://aur.archlinux.org");
-	c->sudobin = xstrdup("sudo");
-	c->hostsrepo = xstrdup("https://adachippp.github.io/nya-hosts");
+config *new_config_thing(void) {
+	config *c = gimme_zeroed_mem(1, sizeof *c);
+	c->rootdir = dupe_string("/");
+	c->dbpath = dupe_string("/var/lib/pacman");
+	c->logfile = dupe_string("/var/log/nya.log");
+	c->arch = dupe_string("auto");
+	c->nyacache = dupe_string("/var/cache/nya");
+	meow_list_add(&c->cachedirs, "/var/cache/pacman/pkg");
+	c->nixchannel = dupe_string("nixpkgs-unstable");
+	c->aurbase = dupe_string("https://aur.archlinux.org");
+	c->sudobin = dupe_string("sudo");
+	c->hostsrepo = dupe_string("https://adachippp.github.io/nya-hosts");
 	c->parallel = 5;
-	c->refreshage = 6 * 3600;
+	c->refreshage = 6 * hmm;
 	c->color = 1;
 	c->searchaur = c->searchnix = c->searchflatpak = c->searchhost = -1;
-	strs_add(&c->pkgorder, "repos");
-	strs_add(&c->pkgorder, "hosts");
-	strs_add(&c->pkgorder, "aur");
-	strs_add(&c->pkgorder, "flatpak");
+	meow_list_add(&c->pkgorder, "repos");
+	meow_list_add(&c->pkgorder, "hosts");
+	meow_list_add(&c->pkgorder, "aur");
+	meow_list_add(&c->pkgorder, "flatpak");
 	return c;
 }
 
-static repo *config_repo(config *c, const char *name) {
+static repo *find_config_repo(config *c, const char *name) {
 	int i;
 	for (i = 0; i < c->nrepos; i++) {
 		if (strcmp(c->repos[i]->name, name) == 0) return c->repos[i];
@@ -65,112 +70,113 @@ static repo *config_repo(config *c, const char *name) {
 	return NULL;
 }
 
-repo *config_find_repo(config *c, const char *name) {
-	return config_repo(c, name);
+repo *find_repo(config *c, const char *name) {
+	return find_config_repo(c, name);
 }
 
-static void config_add_repo(config *c, const char *name) {
-	if (config_repo(c, name)) return;
-	c->repos = xrealloc(c->repos, (c->nrepos + 1) * sizeof(repo *));
-	repo *r = xcalloc(1, sizeof *r);
-	r->name = xstrdup(name);
+static void add_config_repo(config *c, const char *name) {
+	if (find_config_repo(c, name)) return;
+	c->repos = grow_mem(c->repos, (c->nrepos + 1) * sizeof(repo *));
+	repo *r = gimme_zeroed_mem(1, sizeof *r);
+	r->name = dupe_string(name);
 	c->repos[c->nrepos++] = r;
 }
 
-static void cfg_add_str(strs *s, const char *val) {
-	strs tmp;
+static void cfg_add_str(meow_list *s, const char *val) {
+	meow_list tmp;
 	memset(&tmp, 0, sizeof tmp);
-	strs_split_ws(val, &tmp);
+	meow_list_split_ws(val, &tmp);
 	int i;
 	for (i = 0; i < tmp.n; i++) {
-		if (!strs_has(s, tmp.v[i])) strs_add(s, tmp.v[i]);
+		if (!meow_list_has(s, tmp.v[i])) meow_list_add(s, tmp.v[i]);
 	}
-	strs_free(&tmp);
-}static void config_apply_key(config *c, repo *r, const char *key, const char *val) {
+	meow_list_free(&tmp);
+}static void apply_config_key(config *c, repo *r, const char *key, const char *val) {
 	if (!r) {
-		if (str_ieq(key, "RootDir")) {
+		if (same_ignoring_case(key, "RootDir")) {
 			free(c->rootdir);
-			c->rootdir = xstrdup(val);
-		} else if (str_ieq(key, "DBPath")) {
+			c->rootdir = dupe_string(val);
+		} else if (same_ignoring_case(key, "DBPath")) {
 			free(c->dbpath);
-			c->dbpath = xstrdup(val);
-		} else if (str_ieq(key, "LogFile")) {
+			c->dbpath = dupe_string(val);
+		} else if (same_ignoring_case(key, "LogFile")) {
 			free(c->logfile);
-			c->logfile = xstrdup(val);
-		} else if (str_ieq(key, "CacheDir")) {
-			if (!strs_has(&c->cachedirs, val)) strs_add(&c->cachedirs, val);
-		} else if (str_ieq(key, "Architecture")) {
+			c->logfile = dupe_string(val);
+		} else if (same_ignoring_case(key, "CacheDir")) {
+			if (!meow_list_has(&c->cachedirs, val)) meow_list_add(&c->cachedirs, val);
+		} else if (same_ignoring_case(key, "Architecture")) {
 			free(c->arch);
-			c->arch = xstrdup(val);
-		} else if (str_ieq(key, "HoldPkg") || str_ieq(key, "IgnorePkg") || str_ieq(key, "IgnoreGroup") ||
-		           str_ieq(key, "NoUpgrade") || str_ieq(key, "SigLevel")) {
-			strs *dst = NULL;
-			if (str_ieq(key, "HoldPkg")) dst = &c->holdpkg;
-			else if (str_ieq(key, "IgnorePkg")) dst = &c->ignorepkg;
-			else if (str_ieq(key, "IgnoreGroup")) dst = &c->ignoregrp;
-			else if (str_ieq(key, "NoUpgrade")) dst = &c->noupgrade;
+			c->arch = dupe_string(val);
+		} else if (same_ignoring_case(key, "HoldPkg") || same_ignoring_case(key, "IgnorePkg") || same_ignoring_case(key, "IgnoreGroup") ||
+		           same_ignoring_case(key, "NoUpgrade") || same_ignoring_case(key, "SigLevel")) {
+			meow_list *dst = NULL;
+			if (same_ignoring_case(key, "HoldPkg")) dst = &c->holdpkg;
+			else if (same_ignoring_case(key, "IgnorePkg")) dst = &c->ignorepkg;
+			else if (same_ignoring_case(key, "IgnoreGroup")) dst = &c->ignoregrp;
+			else if (same_ignoring_case(key, "NoUpgrade")) dst = &c->noupgrade;
 			else dst = &c->siglevel;
 			cfg_add_str(dst, val);
-		} else if (str_ieq(key, "ParallelDownloads")) {
+		} else if (same_ignoring_case(key, "ParallelDownloads")) {
 			c->parallel = atoi(val);
-		} else if (str_ieq(key, "RefreshAge")) {
+		} else if (same_ignoring_case(key, "RefreshAge")) {
 			c->refreshage = atol(val);
-		} else if (str_ieq(key, "aur")) {
-			c->aur = str_ieq(val, "true") || str_ieq(val, "yes") || atoi(val) > 0;
-		} else if (str_ieq(key, "nix")) {
-			c->nix = str_ieq(val, "true") || str_ieq(val, "yes") || atoi(val) > 0;
-		} else if (str_ieq(key, "declarative") || str_ieq(key, "declarativebuild") ||
-		           str_ieq(key, "declarative-build") || str_ieq(key, "decl")) {
-			c->declarative = str_ieq(val, "true") || str_ieq(val, "yes") || atoi(val) > 0 || *val == '\0';
-		} else if (str_ieq(key, "searchaur")) {
-			c->searchaur = str_ieq(val, "true") || str_ieq(val, "yes") || atoi(val) > 0;
-		} else if (str_ieq(key, "searchnix")) {
-			c->searchnix = str_ieq(val, "true") || str_ieq(val, "yes") || atoi(val) > 0;
-		} else if (str_ieq(key, "searchflatpak")) {
-			c->searchflatpak = str_ieq(val, "true") || str_ieq(val, "yes") || atoi(val) > 0;
-		} else if (str_ieq(key, "searchhost")) {
-			c->searchhost = str_ieq(val, "true") || str_ieq(val, "yes") || atoi(val) > 0;
-		} else if (str_ieq(key, "aurfirst")) {
-			c->aurfirst = str_ieq(val, "true") || str_ieq(val, "yes") || atoi(val) > 0;
-		} else if (str_ieq(key, "NixChannel")) {
+		} else if (same_ignoring_case(key, "aur")) {
+			c->aur = same_ignoring_case(val, "true") || same_ignoring_case(val, "yes") || atoi(val) > 0;
+		} else if (same_ignoring_case(key, "nix")) {
+			c->nix = same_ignoring_case(val, "true") || same_ignoring_case(val, "yes") || atoi(val) > 0;
+		} else if (same_ignoring_case(key, "declarative") || same_ignoring_case(key, "declarativebuild") ||
+		           same_ignoring_case(key, "declarative-build") || same_ignoring_case(key, "decl")) {
+			c->declarative = same_ignoring_case(val, "true") || same_ignoring_case(val, "yes") || atoi(val) > 0 || *val == '\0';
+		} else if (same_ignoring_case(key, "searchaur")) {
+			c->searchaur = same_ignoring_case(val, "true") || same_ignoring_case(val, "yes") || atoi(val) > 0;
+		} else if (same_ignoring_case(key, "searchnix")) {
+			c->searchnix = same_ignoring_case(val, "true") || same_ignoring_case(val, "yes") || atoi(val) > 0;
+		} else if (same_ignoring_case(key, "searchflatpak")) {
+			c->searchflatpak = same_ignoring_case(val, "true") || same_ignoring_case(val, "yes") || atoi(val) > 0;
+		} else if (same_ignoring_case(key, "searchhost")) {
+			c->searchhost = same_ignoring_case(val, "true") || same_ignoring_case(val, "yes") || atoi(val) > 0;
+		} else if (same_ignoring_case(key, "aurfirst")) {
+			c->aurfirst = same_ignoring_case(val, "true") || same_ignoring_case(val, "yes") || atoi(val) > 0;
+		} else if (same_ignoring_case(key, "NixChannel")) {
 			free(c->nixchannel);
-			c->nixchannel = xstrdup(val);
-		} else if (str_ieq(key, "AurBase")) {
+			c->nixchannel = dupe_string(val);
+		} else if (same_ignoring_case(key, "AurBase")) {
 			free(c->aurbase);
-			c->aurbase = xstrdup(val);
-		} else if (str_ieq(key, "sudobin")) {
+			c->aurbase = dupe_string(val);
+		} else if (same_ignoring_case(key, "sudobin")) {
 			free(c->sudobin);
-			c->sudobin = xstrdup(val);
-		} else if (str_ieq(key, "hostsrepo")) {
+			c->sudobin = dupe_string(val);
+		} else if (same_ignoring_case(key, "hostsrepo")) {
 			free(c->hostsrepo);
-			c->hostsrepo = xstrdup(val);
-		} else if (str_ieq(key, "NyaCacheDir")) {
+			c->hostsrepo = dupe_string(val);
+		} else if (same_ignoring_case(key, "NyaCacheDir")) {
 			free(c->nyacache);
-			c->nyacache = xstrdup(val);
-		} else if (str_ieq(key, "PkgOrder")) {
-			strs_free(&c->pkgorder);
+			c->nyacache = dupe_string(val);
+		} else if (same_ignoring_case(key, "PkgOrder")) {
+			meow_list_free(&c->pkgorder);
 			memset(&c->pkgorder, 0, sizeof c->pkgorder);
 			cfg_add_str(&c->pkgorder, val);
 		}
-	} else if (str_ieq(key, "Server")) {
-		if (!strs_has(&r->servers, val)) strs_add(&r->servers, val);
+	} else if (same_ignoring_case(key, "Server")) {
+		if (!meow_list_has(&r->servers, val)) meow_list_add(&r->servers, val);
 	}
 }
 
-static void config_apply_flag(config *c, repo *r, const char *name) {
+static void apply_config_flag(config *c, repo *r, const char *name) {
 	if (r) return;
-	if (str_ieq(name, "Color")) c->color = 1;
-	else if (str_ieq(name, "NoColor")) c->color = 0;
-	else if (str_ieq(name, "VerbosePkgLists")) c->verbosepkglists = 1;
-	else if (str_ieq(name, "CheckSpace")) {
-	} else if (str_ieq(name, "ILoveCandy")) {
-	} else if (str_ieq(name, "declarative") || str_ieq(name, "declarativebuild") ||
-	           str_ieq(name, "declarative-build") || str_ieq(name, "decl")) {
+	if (same_ignoring_case(name, "Color")) c->color = 1;
+	else if (same_ignoring_case(name, "NoColor")) c->color = 0;
+	else if (same_ignoring_case(name, "VerbosePkgLists")) c->verbosepkglists = 1;
+	else if (same_ignoring_case(name, "CheckSpace")) {
+	} else if (same_ignoring_case(name, "ILoveCandy")) {
+	} else if (same_ignoring_case(name, "declarative") || same_ignoring_case(name, "declarativebuild") ||
+	           same_ignoring_case(name, "declarative-build") || same_ignoring_case(name, "decl")) {
 		c->declarative = 1;
 	}
 }
 
-static int parse_config_file(config *c, const char *path, int depth, repo *cur) {
+// [options] is global. [repo] is a repo. Include is recursion. pacman would be proud.
+static int parse_config_thing(config *c, const char *path, int depth, repo *cur) {
 	if (depth > 8) {
 		error("config include depth exceeded at %s", path);
 		return -1;
@@ -179,28 +185,28 @@ static int parse_config_file(config *c, const char *path, int depth, repo *cur) 
 	if (!f) return -1;
 	char line[4096];
 	while (fgets(line, sizeof line, f)) {
-		char *s = trim(line);
+		char *s = trim_whiskers(line);
 		if (*s == '\0') continue;
 		if (*s == '#') continue;
 		if (*s == '[') {
 			char *end = strchr(s, ']');
 			if (!end) continue;
 			*end = '\0';
-			char *name = trim(s + 1);
-			if (str_ieq(name, "options")) {
+			char *name = trim_whiskers(s + 1);
+			if (same_ignoring_case(name, "options")) {
 				cur = NULL;
 			} else {
-				config_add_repo(c, name);
-				cur = config_repo(c, name);
+				add_config_repo(c, name);
+				cur = find_config_repo(c, name);
 			}
 			continue;
 		}
 		char *eq = strchr(s, '=');
 		if (eq) {
 			*eq = '\0';
-			char *key = trim(s);
-			char *val = trim(eq + 1);
-			if (str_ieq(key, "Include")) {
+			char *key = trim_whiskers(s);
+			char *val = trim_whiskers(eq + 1);
+			if (same_ignoring_case(key, "Include")) {
 				char inc[4096];
 				if (val[0] == '/') snprintf(inc, sizeof inc, "%s", val);
 				else {
@@ -210,59 +216,59 @@ static int parse_config_file(config *c, const char *path, int depth, repo *cur) 
 						snprintf(inc, sizeof inc, "%.*s/%s", (int)dirlen, path, val);
 					} else snprintf(inc, sizeof inc, "%s", val);
 				}
-				parse_config_file(c, inc, depth + 1, cur);
+				parse_config_thing(c, inc, depth + 1, cur);
 				continue;
 			}
-			config_apply_key(c, cur, key, val);
+			apply_config_key(c, cur, key, val);
 		} else {
-			config_apply_flag(c, cur, s);
+			apply_config_flag(c, cur, s);
 		}
 	}
 	fclose(f);
 	return 0;
 }
 
-int config_resolve_arch(config *c) {
+int figure_out_arch(config *c) {
 	char buf[256];
-	strs ws;
+	meow_list ws;
 	memset(&ws, 0, sizeof ws);
-	strs_split_ws(c->arch, &ws);
+	meow_list_split_ws(c->arch, &ws);
 	if (ws.n == 0) {
-		strs_free(&ws);
+		meow_list_free(&ws);
 		return -1;
 	}
 	const char *a = ws.v[0];
-	if (str_ieq(a, "auto")) {
+	if (same_ignoring_case(a, "auto")) {
 		FILE *p = fopen("/proc/sys/kernel/arch", "r");
 		if (p) {
 			if (fgets(buf, sizeof buf, p)) {
-				trim(buf);
-				if (str_ieq(buf, "x86_64")) snprintf(buf, sizeof buf, "x86_64");
-				else if (str_ieq(buf, "i386") || str_ieq(buf, "i486") || str_ieq(buf, "i586") || str_ieq(buf, "i686"))
+				trim_whiskers(buf);
+				if (same_ignoring_case(buf, "x86_64")) snprintf(buf, sizeof buf, "x86_64");
+				else if (same_ignoring_case(buf, "i386") || same_ignoring_case(buf, "i486") || same_ignoring_case(buf, "i586") || same_ignoring_case(buf, "i686"))
 					snprintf(buf, sizeof buf, "i686");
-				else if (str_ieq(buf, "aarch64")) snprintf(buf, sizeof buf, "aarch64");
-				else if (str_ieq(buf, "armv6l")) snprintf(buf, sizeof buf, "armv6h");
-				else if (str_ieq(buf, "armv7l")) snprintf(buf, sizeof buf, "armv7h");
-				else if (str_ieq(buf, "ppc64le")) snprintf(buf, sizeof buf, "ppc64le");
-				else if (str_ieq(buf, "riscv64")) snprintf(buf, sizeof buf, "riscv64");
-				else if (str_ieq(buf, "loongarch64")) snprintf(buf, sizeof buf, "loongarch64");
-				else if (str_ieq(buf, "s390x")) snprintf(buf, sizeof buf, "s390x");
+				else if (same_ignoring_case(buf, "aarch64")) snprintf(buf, sizeof buf, "aarch64");
+				else if (same_ignoring_case(buf, "armv6l")) snprintf(buf, sizeof buf, "armv6h");
+				else if (same_ignoring_case(buf, "armv7l")) snprintf(buf, sizeof buf, "armv7h");
+				else if (same_ignoring_case(buf, "ppc64le")) snprintf(buf, sizeof buf, "ppc64le");
+				else if (same_ignoring_case(buf, "riscv64")) snprintf(buf, sizeof buf, "riscv64");
+				else if (same_ignoring_case(buf, "loongarch64")) snprintf(buf, sizeof buf, "loongarch64");
+				else if (same_ignoring_case(buf, "s390x")) snprintf(buf, sizeof buf, "s390x");
 			}
 			fclose(p);
 		} else {
 			snprintf(buf, sizeof buf, "x86_64");
 		}
 		free(c->arch);
-		c->arch = xstrdup(buf);
+		c->arch = dupe_string(buf);
 	} else {
 		free(c->arch);
-		c->arch = xstrdup(a);
+		c->arch = dupe_string(a);
 	}
-	strs_free(&ws);
+	meow_list_free(&ws);
 	return 0;
 }
 
-static char *subst_server(const char *s, const char *repo, const char *arch) {
+static char *replace_server_vars(const char *s, const char *repo, const char *arch) {
 	char out[4096];
 	size_t o = 0;
 	const char *p = s;
@@ -282,77 +288,79 @@ static char *subst_server(const char *s, const char *repo, const char *arch) {
 		out[o++] = *p++;
 	}
 	out[o] = '\0';
-	return xstrdup(out);
+	return dupe_string(out);
 }
 
-static void config_finalize(config *c) {
+static void finish_config_thing(config *c) {
 	int i;
 	for (i = 0; i < c->nrepos; i++) {
 		repo *r = c->repos[i];
-		strs resolved;
+		meow_list resolved;
 		memset(&resolved, 0, sizeof resolved);
 		int j;
 		for (j = 0; j < r->servers.n; j++) {
-			strs_add_own(&resolved, subst_server(r->servers.v[j], r->name, c->arch));
+			meow_list_add_own(&resolved, replace_server_vars(r->servers.v[j], r->name, c->arch));
 		}
-		strs_free(&r->servers);
+		meow_list_free(&r->servers);
 		r->servers = resolved;
 	}
 }
 
-config *config_load(const char *path, int *generated) {
-	config *c = config_alloc();
+config *load_config_thing(const char *path, int *generated) {
+	config *c = new_config_thing();
 	if (generated) *generated = 0;
 	if (!path) path = "/etc/nya.conf";
-	c->path = xstrdup(path);
+	c->path = dupe_string(path);
 	if (path[0] == '/') {
 		char parent[4096];
 		snprintf(parent, sizeof parent, "%s", path);
 		char *slash = strrchr(parent, '/');
-		if (slash) { *slash = '\0'; mkdir_p(parent, 0755); }
+		if (slash) { *slash = '\0'; make_dirs_go_brrr(parent, 0755); }
 	}
-	if (is_file(path)) {
-		if (parse_config_file(c, path, 0, NULL) != 0) {
+	if (is_a_file(path)) {
+		if (parse_config_thing(c, path, 0, NULL) != 0) {
 			error("could not read config file %s", path);
-			config_free(c);
+			free_config_thing(c);
 			return NULL;
 		}
 	} else {
-		config *pac = config_alloc();
-		if (config_read_pacman(pac, "/etc/pacman.conf") == 0) {
-			config_write(path, pac, 1);
+		config *pac = new_config_thing();
+		if (steal_pacman_config(pac, "/etc/pacman.conf") == 0) {
+			dump_config_thing(path, pac, 1);
 			if (generated) *generated = 1;
 			msg("%sgenerated %s from /etc/pacman.conf%s", col_green(), path, col_reset());
 		} else {
-			config_write(path, pac, 1);
+			dump_config_thing(path, pac, 1);
 			if (generated) *generated = 1;
 			warn("no /etc/pacman.conf found; wrote default config to %s", path);
 		}
-		config_free(pac);
-		parse_config_file(c, path, 0, NULL);
+		free_config_thing(pac);
+		parse_config_thing(c, path, 0, NULL);
 	}
-	config_resolve_arch(c);
-	if (c->cachedirs.n == 0) strs_add(&c->cachedirs, "/var/cache/pacman/pkg");
-	config_finalize(c);
+	figure_out_arch(c);
+	if (c->cachedirs.n == 0) meow_list_add(&c->cachedirs, "/var/cache/pacman/pkg");
+	finish_config_thing(c);
 	return c;
 }
 
-config *config_discover(void) {
+config *find_config_thing(void) {
 	const char *env = getenv("NYA_CONF");
 	if (env && *env) {
-		return config_load(env, NULL);
+		return load_config_thing(env, NULL);
 	}
-	if (is_file("./nya.conf")) {
-		return config_load("./nya.conf", NULL);
+	if (is_a_file("./nya.conf")) {
+		return load_config_thing("./nya.conf", NULL);
 	}
-	return config_load("/nya/nya.conf", NULL);
+	return load_config_thing("/nya/nya.conf", NULL);
 }
 
-const char *cfg_rooted(const config *c, const char *path) {
+// --root /tmp/foo turns /var/lib/pacman into /tmp/foo/var/lib/pacman.
+// DANGER: static buffer, copy it if you keep it. :3
+const char *rooted_path(const config *c, const char *path) {
 	static __thread char buf[4096];
 	if (!path) return NULL;
 	if (strcmp(c->rootdir, "/") == 0) return path;
-	if (startswith(path, c->rootdir) && c->rootdir[1] != '\0') {
+	if (begins_with(path, c->rootdir) && c->rootdir[1] != '\0') {
 		snprintf(buf, sizeof buf, "%s", path);
 		return buf;
 	}
@@ -364,7 +372,7 @@ const char *cfg_rooted(const config *c, const char *path) {
 	return buf;
 }
 
-static void write_options(FILE *f, config *c, int from_pac) {
+static void write_config_options(FILE *f, config *c, int from_pac) {
 	int i;
 	fprintf(f, "[options]\n");
 	fprintf(f, "RootDir = %s\n", c->rootdir);
@@ -422,7 +430,8 @@ static void write_options(FILE *f, config *c, int from_pac) {
 	(void)from_pac;
 }
 
-int config_write(const char *path, config *c, int from_pac) {
+// rewrite the whole config like a little gremlin. comments? gone. sorry.
+int dump_config_thing(const char *path, config *c, int from_pac) {
 	char tmp[4096];
 	snprintf(tmp, sizeof tmp, "%s.nya-tmp", path);
 	FILE *f = fopen(tmp, "w");
@@ -431,7 +440,7 @@ int config_write(const char *path, config *c, int from_pac) {
 	fprintf(f, "# pacman-compatible package manager configuration\n");
 	if (from_pac) fprintf(f, "# generated from /etc/pacman.conf; rerun 'nya --read-paconfig' to resync\n");
 	fprintf(f, "#\n");
-	write_options(f, c, from_pac);
+	write_config_options(f, c, from_pac);
 	int i, j;
 	for (i = 0; i < c->nrepos; i++) {
 		repo *r = c->repos[i];
@@ -445,28 +454,29 @@ int config_write(const char *path, config *c, int from_pac) {
 	return 0;
 }
 
-int config_read_pacman(config *c, const char *pacpath) {
-	if (!is_file(pacpath)) return -1;
-	parse_config_file(c, pacpath, 0, NULL);
+// import pacman.conf. yes, we are stealing its homework.
+int steal_pacman_config(config *c, const char *pacpath) {
+	if (!is_a_file(pacpath)) return -1;
+	parse_config_thing(c, pacpath, 0, NULL);
 	return 0;
 }
 
-int config_save_kv(const char *path, const char *key, const char *val) {
-	config *c = config_alloc();
-	if (is_file(path)) {
-		if (parse_config_file(c, path, 0, NULL) != 0) {
-			config_free(c);
+int save_config_thing(const char *path, const char *key, const char *val) {
+	config *c = new_config_thing();
+	if (is_a_file(path)) {
+		if (parse_config_thing(c, path, 0, NULL) != 0) {
+			free_config_thing(c);
 			return -1;
 		}
 	} else {
-		config *pac = config_alloc();
-		if (config_read_pacman(pac, "/etc/pacman.conf") == 0) {
-			free(c->rootdir); c->rootdir = xstrdup(pac->rootdir);
-			free(c->dbpath); c->dbpath = xstrdup(pac->dbpath);
-			free(c->arch); c->arch = xstrdup(pac->arch);
-			strs_free(&c->cachedirs); c->cachedirs = pac->cachedirs;
+		config *pac = new_config_thing();
+		if (steal_pacman_config(pac, "/etc/pacman.conf") == 0) {
+			free(c->rootdir); c->rootdir = dupe_string(pac->rootdir);
+			free(c->dbpath); c->dbpath = dupe_string(pac->dbpath);
+			free(c->arch); c->arch = dupe_string(pac->arch);
+			meow_list_free(&c->cachedirs); c->cachedirs = pac->cachedirs;
 			memset(&pac->cachedirs, 0, sizeof pac->cachedirs);
-			strs_free(&c->siglevel); c->siglevel = pac->siglevel;
+			meow_list_free(&c->siglevel); c->siglevel = pac->siglevel;
 			memset(&pac->siglevel, 0, sizeof pac->siglevel);
 			c->parallel = pac->parallel;
 			c->color = pac->color;
@@ -477,16 +487,16 @@ int config_save_kv(const char *path, const char *key, const char *val) {
 			c->repos = pac->repos; c->nrepos = pac->nrepos;
 			pac->repos = NULL; pac->nrepos = 0;
 		}
-		config_free(pac);
+		free_config_thing(pac);
 	}
-	config_apply_key(c, NULL, key, val);
-	config_resolve_arch(c);
-	int rc = config_write(path, c, 0);
-	config_free(c);
+	apply_config_key(c, NULL, key, val);
+	figure_out_arch(c);
+	int rc = dump_config_thing(path, c, 0);
+	free_config_thing(c);
 	return rc;
 }
 
-const char *config_default_path(void) {
+const char *default_config_path(void) {
 	const char *env = getenv("NYA_CONF");
 	if (env && *env) return env;
 	return "/nya/nya.conf";

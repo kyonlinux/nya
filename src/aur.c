@@ -1,10 +1,13 @@
+// aur.c — download recipe -> build with makepkg -> install the tarball.
+// do not run makepkg as root, please. the diva will refuse. :3
+
 #include "nya.h"
 #include <pwd.h>
 #include <ftw.h>
 
 static char *url_encode(const char *s) {
 	static const char hex[] = "0123456789ABCDEF";
-	char *out = xmalloc(strlen(s) * 3 + 1);
+	char *out = gimme_mem(strlen(s) * 3 + 1);
 	char *p = out;
 	while (*s) {
 		unsigned char c = *s;
@@ -20,7 +23,7 @@ static char *url_encode(const char *s) {
 	return out;
 }
 
-static int aur_enabled(config *c) {
+static int aur_is_on(config *c) {
 	if (!c->aur) {
 		error("AUR support is disabled (set 'aur = true' in %s)", c->path);
 		return 0;
@@ -30,19 +33,19 @@ static int aur_enabled(config *c) {
 
 #define MALWARE_URL "https://raw.githubusercontent.com/DeSynkro/aur-scan/main/aur_pkg_list.txt"
 
-static hmap *g_malware = NULL;
+static meow_map *g_malware_list = NULL;
 static int g_malware_state = 0;
 
-static void malware_load_url(config *c, const char *url, hmap *m) {
+static void malware_load_url(config *c, const char *url, meow_map *m) {
 	char *data;
 	long len;
-	if (dl_url_quick(c, url, &data, &len, 15) != 0) return;
+	if (download_memory_quick(c, url, &data, &len, 15) != 0) return;
 	char *line = data;
 	while (line && *line) {
 		char *nl = strchr(line, '\n');
 		if (nl) *nl = '\0';
-		trim(line);
-		if (*line) hmap_put(m, line, (void *)1);
+		trim_whiskers(line);
+		if (*line) meow_map_put(m, line, (void *)1);
 		if (!nl) break;
 		line = nl + 1;
 	}
@@ -50,14 +53,14 @@ static void malware_load_url(config *c, const char *url, hmap *m) {
 }
 
 static void malware_load(config *c) {
-	g_malware = hmap_new(4096);
-	malware_load_url(c, MALWARE_URL, g_malware);
+	g_malware_list = new_meow_map(4096);
+	malware_load_url(c, MALWARE_URL, g_malware_list);
 	g_malware_state = 1;
 }
 
-int aur_malware_check(config *c, const char *name) {
+int is_aur_malware(config *c, const char *name) {
 	if (g_malware_state == 0) malware_load(c);
-	if (g_malware_state == 1 && hmap_has(g_malware, name)) return 1;
+	if (g_malware_state == 1 && meow_map_has(g_malware_list, name)) return 1;
 	return 0;
 }
 
@@ -69,8 +72,8 @@ static void print_aur_pkg(config *c, json *r) {
 	json *ood = json_get(r, "OutOfDate");
 	json *votes = json_get(r, "NumVotes");
 	json *pop = json_get(r, "Popularity");
-	int installed = db_find_local(name) != NULL;
-	int bad = aur_malware_check(c, name);
+	int installed = find_local_pkg(name) != NULL;
+	int bad = is_aur_malware(c, name);
 	printf("%saur/%s %s%s%s%s%s", col_magenta(), name, col_reset(), col_bold(), ver ? ver : "", col_reset(),
 	       installed ? " [installed]" : "");
 	if (bad) printf(" %s[MALWARE]%s", col_red(), col_reset());
@@ -81,24 +84,25 @@ static void print_aur_pkg(config *c, json *r) {
 	(void)pop;
 }
 
-static hmap *repo_name_set(void) {
-	hmap *m = hmap_new(1 << 16);
+static meow_map *repo_name_set(void) {
+	meow_map *m = new_meow_map(1 << 16);
 	int i;
-	for (i = 0; i < g_nsync; i++) {
-		if (g_sync[i]->name) hmap_put(m, g_sync[i]->name, g_sync[i]);
+	for (i = 0; i < g_n_repo_pkgs; i++) {
+		if (g_repo_pkgs[i]->name) meow_map_put(m, g_repo_pkgs[i]->name, g_repo_pkgs[i]);
 	}
 	return m;
 }
 
-int aur_search(config *c, const char *term, int quiet) {
-	if (!aur_enabled(c)) return -1;
+// AUR RPC go brrr. json in, package names out.
+int search_aur(config *c, const char *term, int quiet) {
+	if (!aur_is_on(c)) return -1;
 	char *enc = url_encode(term);
 	char url[4600];
 	snprintf(url, sizeof url, "%s/rpc/v5/search/%s", c->aurbase, enc);
 	free(enc);
 	char *data;
 	long len;
-	if (dl_url(c, url, &data, &len) != 0) {
+	if (download_memory(c, url, &data, &len) != 0) {
 		error("failed to query the AUR");
 		return -1;
 	}
@@ -108,27 +112,27 @@ int aur_search(config *c, const char *term, int quiet) {
 		error("invalid response from the AUR");
 		return -1;
 	}
-	hmap *repos = repo_name_set();
+	meow_map *repos = repo_name_set();
 	json *results = json_get(root, "results");
 	int count = 0;
 	json *r;
 	for (r = results ? results->child : NULL; r; r = r->next) {
 		const char *name = json_str(json_get(r, "Name"));
-		if (name && hmap_has(repos, name)) continue;
+		if (name && meow_map_has(repos, name)) continue;
 		print_aur_pkg(c, r);
 		count++;
 	}
-	hmap_free(repos);
+	meow_map_free(repos);
 	json_free(root);
 	if (count == 0 && !quiet) msg("no AUR packages found matching '%s'", term);
 	return count;
 }
 
-static int aur_search_multi_core(config *c, const char **terms, int n, int check) {
-	if (check && !aur_enabled(c)) return -1;
-	if (check && n == 1) return aur_search(c, terms[0], 0);
-	json **roots = xcalloc(n, sizeof *roots);
-	strs *sets = xcalloc(n, sizeof *sets);
+static int search_aur_multi_core(config *c, const char **terms, int n, int check) {
+	if (check && !aur_is_on(c)) return -1;
+	if (check && n == 1) return search_aur(c, terms[0], 0);
+	json **roots = gimme_zeroed_mem(n, sizeof *roots);
+	meow_list *sets = gimme_zeroed_mem(n, sizeof *sets);
 	int i;
 	int ok = 1;
 	for (i = 0; i < n; i++) {
@@ -138,7 +142,7 @@ static int aur_search_multi_core(config *c, const char **terms, int n, int check
 		free(enc);
 		char *data;
 		long len;
-		if (dl_url(c, url, &data, &len) != 0) {
+		if (download_memory(c, url, &data, &len) != 0) {
 			error("failed to query the AUR");
 			ok = 0;
 			break;
@@ -155,56 +159,56 @@ static int aur_search_multi_core(config *c, const char **terms, int n, int check
 		json *r;
 		for (r = results ? results->child : NULL; r; r = r->next) {
 			const char *nm = json_str(json_get(r, "Name"));
-			if (nm) strs_add(&sets[i], nm);
+			if (nm) meow_list_add(&sets[i], nm);
 		}
 	}
 	int count = 0;
 	if (ok) {
-		hmap *repos = repo_name_set();
+		meow_map *repos = repo_name_set();
 		json *results0 = json_get(roots[0], "results");
 		json *r;
 		for (r = results0 ? results0->child : NULL; r; r = r->next) {
 			const char *nm = json_str(json_get(r, "Name"));
 			if (!nm) continue;
-			if (hmap_has(repos, nm)) continue;
+			if (meow_map_has(repos, nm)) continue;
 			int inall = 1;
 			for (i = 1; i < n && inall; i++) {
-				if (!strs_has(&sets[i], nm)) inall = 0;
+				if (!meow_list_has(&sets[i], nm)) inall = 0;
 			}
 			if (inall) {
 				print_aur_pkg(c, r);
 				count++;
 			}
 		}
-		hmap_free(repos);
+		meow_map_free(repos);
 		if (count == 0) msg("no AUR packages found matching the search terms");
 	}
 	for (i = 0; i < n; i++) {
 		if (roots[i]) json_free(roots[i]);
-		strs_free(&sets[i]);
+		meow_list_free(&sets[i]);
 	}
 	free(roots);
 	free(sets);
 	return ok ? count : -1;
 }
 
-int aur_search_multi(config *c, const char **terms, int n) {
-	return aur_search_multi_core(c, terms, n, 1);
+int search_aur_multi(config *c, const char **terms, int n) {
+	return search_aur_multi_core(c, terms, n, 1);
 }
 
-int aur_search_any(config *c, const char **terms, int n) {
-	return aur_search_multi_core(c, terms, n, 0);
+int search_aur_any(config *c, const char **terms, int n) {
+	return search_aur_multi_core(c, terms, n, 0);
 }
 
-int aur_info(config *c, const char *name) {
-	if (!aur_enabled(c)) return -1;
+int aur_info_thing(config *c, const char *name) {
+	if (!aur_is_on(c)) return -1;
 	char *enc = url_encode(name);
 	char url[4600];
 	snprintf(url, sizeof url, "%s/rpc/v5/info/%s", c->aurbase, enc);
 	free(enc);
 	char *data;
 	long len;
-	if (dl_url(c, url, &data, &len) != 0) {
+	if (download_memory(c, url, &data, &len) != 0) {
 		error("failed to query the AUR");
 		return -1;
 	}
@@ -220,7 +224,7 @@ int aur_info(config *c, const char *name) {
 	for (r = results ? results->child : NULL; r; r = r->next) {
 		const char *n = json_str(json_get(r, "Name"));
 		if (!n) continue;
-		int bad = aur_malware_check(c, n);
+		int bad = is_aur_malware(c, n);
 		printf("%saur/%s%s %s%s%s", col_magenta(), n, col_reset(), col_bold(),
 		       json_str(json_get(r, "Version")) ? json_str(json_get(r, "Version")) : "", col_reset());
 		if (bad) printf(" %s[MALWARE]%s", col_red(), col_reset());
@@ -239,7 +243,7 @@ int aur_info(config *c, const char *name) {
 		if (votes && votes->type == J_NUM) printf("  Votes           : %lld\n", (long long)votes->num);
 		if (pop && pop->type == J_NUM) printf("  Popularity      : %.2f\n", pop->num);
 		if (ood && ood->type != J_NULL) printf("  Out-of-date     : yes\n");
-		pkg *l = db_find_local(n);
+		pkg *l = find_local_pkg(n);
 		if (l) printf("  Installed       : %s\n", l->version);
 		printf("\n");
 		found = 1;
@@ -253,11 +257,11 @@ int aur_info(config *c, const char *name) {
 }
 
 static int extract_snapshot(const char *tarball, const char *dir) {
-	rd *r = rd_open_compressed(tarball);
+	meow_reader *r = open_any_reader(tarball);
 	if (!r) return -1;
-	tar_it t;
+	tar_walker t;
 	tar_init(&t, r);
-	tar_entry e;
+	tar_thing e;
 	while (tar_next(&t, &e) > 0) {
 		char clean[4096];
 		if (tar_safe_path(e.name, clean, sizeof clean) != 0) {
@@ -273,11 +277,11 @@ static int extract_snapshot(const char *tarball, const char *dir) {
 		char dest[4600];
 		snprintf(dest, sizeof dest, "%s/%s", dir, sub);
 		if (e.type == '5') {
-			mkdir_p(dest, e.mode & 07777);
+			make_dirs_go_brrr(dest, e.mode & 07777);
 			tar_skip(&t);
 		} else if (e.type == '0') {
 			char tmpl[4600];
-			int fd = make_temp_near(dest, tmpl, sizeof tmpl);
+			int fd = temp_file_next_to(dest, tmpl, sizeof tmpl);
 			if (fd < 0) {
 				tar_skip(&t);
 				continue;
@@ -307,7 +311,7 @@ static int extract_snapshot(const char *tarball, const char *dir) {
 			tar_skip(&t);
 		}
 	}
-	rd_close(r);
+	close_reader(r);
 	return 0;
 }
 
@@ -332,32 +336,32 @@ static void build_dir_for(const char *user, char *out, size_t n) {
 	snprintf(out, n, "/tmp/nya-aur-%ld", (long)geteuid());
 }
 
-static uid_t g_cuid;
-static gid_t g_cgid;
+static uid_t g_chown_uid;
+static gid_t g_chown_gid;
 
 static int chown_cb(const char *path, const struct stat *st, int type, struct FTW *ftw) {
 	(void)st;
 	(void)type;
 	(void)ftw;
-	chown(path, g_cuid, g_cgid);
+	chown(path, g_chown_uid, g_chown_gid);
 	return 0;
 }
 
 static void chown_r(const char *path, uid_t uid, gid_t gid) {
-	g_cuid = uid;
-	g_cgid = gid;
+	g_chown_uid = uid;
+	g_chown_gid = gid;
 	nftw(path, chown_cb, 32, FTW_PHYS);
 }
 
-static int aur_pkg_latest_version(config *c, const char *name, char *ver, size_t outsz) {
-	if (!aur_enabled(c)) return 0;
+static int latest_aur_version(config *c, const char *name, char *ver, size_t outsz) {
+	if (!aur_is_on(c)) return 0;
 	char *enc = url_encode(name);
 	char url[4600];
 	snprintf(url, sizeof url, "%s/rpc/v5/info/%s", c->aurbase, enc);
 	free(enc);
 	char *data;
 	long len;
-	if (dl_url(c, url, &data, &len) != 0) return -1;
+	if (download_memory(c, url, &data, &len) != 0) return -1;
 	json *root = json_parse(data, len);
 	free(data);
 	if (!root) return -1;
@@ -377,19 +381,19 @@ static int aur_pkg_latest_version(config *c, const char *name, char *ver, size_t
 	return found;
 }
 
-int aur_pkg_exists(config *c, const char *name) {
+int aur_has_pkg(config *c, const char *name) {
 	/* Keep the historical fallback: a transient query failure should not
 	 * turn into a "package does not exist" error. */
-	int r = aur_pkg_latest_version(c, name, NULL, 0);
+	int r = latest_aur_version(c, name, NULL, 0);
 	return r < 0 ? 1 : r;
 }
 
-static strs g_aur_building;
+static meow_list g_aur_building_meow;
 
 static int aur_dep_already(const char *name) {
 	int i;
-	for (i = 0; i < g_aur_building.n; i++) {
-		if (strcmp(g_aur_building.v[i], name) == 0) return 1;
+	for (i = 0; i < g_aur_building_meow.n; i++) {
+		if (strcmp(g_aur_building_meow.v[i], name) == 0) return 1;
 	}
 	return 0;
 }
@@ -404,7 +408,8 @@ static int resolve_dep_name(const char *spec, char *out, size_t n) {
 	return 0;
 }
 
-static int aur_run_makepkg(const char *dir, int root, const char *buser) {
+// makepkg is a diva. it refuses root, so we drop to SUDO_USER/DOAS_USER.
+static int run_makepkg_thing(const char *dir, int root, const char *buser) {
 	pid_t pid = fork();
 	if (pid < 0) return -1;
 	if (pid == 0) {
@@ -424,10 +429,10 @@ static int aur_run_makepkg(const char *dir, int root, const char *buser) {
 	return 0;
 }
 
-static int aur_fetch_snapshot(config *c, const char *name, const char *dir, const char *tarball, int root, const char *buser) {
-	if (is_file(tarball)) return 0;
-	rm_rf(dir);
-	mkdir_p(dir, 0755);
+static int fetch_aur_snapshot(config *c, const char *name, const char *dir, const char *tarball, int root, const char *buser) {
+	if (is_a_file(tarball)) return 0;
+	yeet_path(dir);
+	make_dirs_go_brrr(dir, 0755);
 	if (root && buser) {
 		struct passwd *pw = getpwnam(buser);
 		if (pw) chown(dir, pw->pw_uid, pw->pw_gid);
@@ -437,7 +442,7 @@ static int aur_fetch_snapshot(config *c, const char *name, const char *dir, cons
 	int dlrc = -1;
 	int attempt;
 	for (attempt = 0; attempt < 3; attempt++) {
-		dlrc = download_url(c, url, tarball);
+		dlrc = download_url_thing(c, url, tarball);
 		if (dlrc == 0) break;
 		if (attempt < 2) sleep(2);
 	}
@@ -450,12 +455,13 @@ static int aur_fetch_snapshot(config *c, const char *name, const char *dir, cons
 	return 0;
 }
 
-static int aur_resolve_deps(config *c, const char *name) {
-	if (!aur_enabled(c)) return -1;
+// read PKGBUILD arrays, split repo deps from AUR deps, recurse like a gremlin.
+static int resolve_aur_deps(config *c, const char *name) {
+	if (!aur_is_on(c)) return -1;
 	if (aur_dep_already(name)) return 0;
 
 	int root = geteuid() == 0;
-	const char *buser = root ? invoking_user_name() : NULL;
+	const char *buser = root ? who_asked_for_this() : NULL;
 	char build[4096];
 	build_dir_for(buser, build, sizeof build);
 	char dir[4300];
@@ -463,11 +469,11 @@ static int aur_resolve_deps(config *c, const char *name) {
 	char tarball[4400];
 	snprintf(tarball, sizeof tarball, "%s/%s.tar.gz", dir, name);
 
-	if (aur_fetch_snapshot(c, name, dir, tarball, root, buser) != 0) return -1;
+	if (fetch_aur_snapshot(c, name, dir, tarball, root, buser) != 0) return -1;
 
 	char pkgbuild[4400];
 	snprintf(pkgbuild, sizeof pkgbuild, "%s/PKGBUILD", dir);
-	if (!is_file(pkgbuild)) return -1;
+	if (!is_a_file(pkgbuild)) return -1;
 
 	char cmd[8192];
 	snprintf(cmd, sizeof cmd,
@@ -481,9 +487,9 @@ static int aur_resolve_deps(config *c, const char *name) {
 
 
 
-	strs repodeps;
+	meow_list repodeps;
 	memset(&repodeps, 0, sizeof repodeps);
-	strs aurdeps;
+	meow_list aurdeps;
 	memset(&aurdeps, 0, sizeof aurdeps);
 	char line[1024];
 	while (fgets(line, sizeof line, fp)) {
@@ -492,12 +498,12 @@ static int aur_resolve_deps(config *c, const char *name) {
 		if (line[0] == '\0') continue;
 		char depname[256];
 		if (resolve_dep_name(line + 2, depname, sizeof depname) != 0) continue;
-		if (db_find_local(depname)) continue;
+		if (find_local_pkg(depname)) continue;
 		if (aur_dep_already(depname)) continue;
-		if (db_find_sync(depname)) {
-			if (!strs_has(&repodeps, depname)) strs_add(&repodeps, depname);
-		} else if (aur_pkg_exists(c, depname)) {
-			if (!strs_has(&aurdeps, depname)) strs_add(&aurdeps, depname);
+		if (find_sync_pkg(depname)) {
+			if (!meow_list_has(&repodeps, depname)) meow_list_add(&repodeps, depname);
+		} else if (aur_has_pkg(c, depname)) {
+			if (!meow_list_has(&aurdeps, depname)) meow_list_add(&aurdeps, depname);
 		}
 	}
 	pclose(fp);
@@ -507,20 +513,20 @@ static int aur_resolve_deps(config *c, const char *name) {
 		for (i = 0; i < repodeps.n; i++) {
 			info("Installing repo dependency %s for %s...", repodeps.v[i], name);
 		}
-		txn dt;
-		txn_init(&dt, c);
+		meow_txn dt;
+		start_txn_thing(&dt, c);
 		int rc = 0;
-		if (txn_build_install(c, (const char **)repodeps.v, repodeps.n, &dt, NULL) != 0 || dt.nadd == 0) {
+		if (plan_install(c, (const char **)repodeps.v, repodeps.n, &dt, NULL) != 0 || dt.nadd == 0) {
 			rc = -1;
 		} else {
 			int i, k;
 			for (i = 0; i < repodeps.n; i++) {
-				depspec d;
+				dep_thing d;
 				char dname[256];
 				dname[0] = '\0';
-				if (depspec_parse(repodeps.v[i], &d) == 0 && d.name) {
+				if (parse_dep_thing(repodeps.v[i], &d) == 0 && d.name) {
 					snprintf(dname, sizeof dname, "%s", d.name);
-					depspec_free(&d);
+					free_dep_thing(&d);
 				}
 				for (k = 0; k < dt.nadd; k++) {
 					if (!dt.add[k]->is_dep && dt.add[k]->name && dname[0] && strcmp(dt.add[k]->name, dname) == 0) {
@@ -529,36 +535,36 @@ static int aur_resolve_deps(config *c, const char *name) {
 					}
 				}
 			}
-			int saved = g_overwrite;
-			g_overwrite = 1;
-			rc = txn_run(c, &dt, 0);
-			g_overwrite = saved;
+			int saved = g_yolo_mode;
+			g_yolo_mode = 1;
+			rc = send_it(c, &dt, 0);
+			g_yolo_mode = saved;
 		}
-		txn_free(&dt);
-		strs_free(&repodeps);
+		free_txn_thing(&dt);
+		meow_list_free(&repodeps);
 		if (rc != 0) return -1;
 	} else {
-		strs_free(&repodeps);
+		meow_list_free(&repodeps);
 	}
 
 	int i;
 	for (i = 0; i < aurdeps.n; i++) {
 		info("Resolving AUR dependency %s for %s...", aurdeps.v[i], name);
-		aur_resolve_and_build(c, aurdeps.v[i]);
+		resolve_and_build_aur(c, aurdeps.v[i]);
 	}
-	strs_free(&aurdeps);
+	meow_list_free(&aurdeps);
 	return 0;
 }
 
-int aur_resolve_and_build(config *c, const char *name) {
-	if (!aur_enabled(c)) return -1;
+int resolve_and_build_aur(config *c, const char *name) {
+	if (!aur_is_on(c)) return -1;
 	if (aur_dep_already(name)) return 0;
-	if (db_find_local(name)) return 0;
-	if (db_find_sync(name)) return 0;
-	if (!aur_pkg_exists(c, name)) return 0;
+	if (find_local_pkg(name)) return 0;
+	if (find_sync_pkg(name)) return 0;
+	if (!aur_has_pkg(c, name)) return 0;
 
 	int root = geteuid() == 0;
-	const char *buser = root ? invoking_user_name() : NULL;
+	const char *buser = root ? who_asked_for_this() : NULL;
 	char build[4096];
 	build_dir_for(buser, build, sizeof build);
 	char dir[4300];
@@ -566,26 +572,26 @@ int aur_resolve_and_build(config *c, const char *name) {
 	char tarball[4400];
 	snprintf(tarball, sizeof tarball, "%s/%s.tar.gz", dir, name);
 
-	strs_add(&g_aur_building, name);
+	meow_list_add(&g_aur_building_meow, name);
 
-	if (aur_fetch_snapshot(c, name, dir, tarball, root, buser) != 0) {
+	if (fetch_aur_snapshot(c, name, dir, tarball, root, buser) != 0) {
 		int i;
-		for (i = 0; i < g_aur_building.n; i++) {
-			if (strcmp(g_aur_building.v[i], name) == 0) {
-				g_aur_building.v[i] = g_aur_building.v[g_aur_building.n - 1];
-				g_aur_building.n--;
+		for (i = 0; i < g_aur_building_meow.n; i++) {
+			if (strcmp(g_aur_building_meow.v[i], name) == 0) {
+				g_aur_building_meow.v[i] = g_aur_building_meow.v[g_aur_building_meow.n - 1];
+				g_aur_building_meow.n--;
 				break;
 			}
 		}
 		return -1;
 	}
 
-	if (aur_resolve_deps(c, name) != 0) {
+	if (resolve_aur_deps(c, name) != 0) {
 		int i;
-		for (i = 0; i < g_aur_building.n; i++) {
-			if (strcmp(g_aur_building.v[i], name) == 0) {
-				g_aur_building.v[i] = g_aur_building.v[g_aur_building.n - 1];
-				g_aur_building.n--;
+		for (i = 0; i < g_aur_building_meow.n; i++) {
+			if (strcmp(g_aur_building_meow.v[i], name) == 0) {
+				g_aur_building_meow.v[i] = g_aur_building_meow.v[g_aur_building_meow.n - 1];
+				g_aur_building_meow.n--;
 				break;
 			}
 		}
@@ -593,13 +599,13 @@ int aur_resolve_and_build(config *c, const char *name) {
 	}
 
 	info("Building %s with makepkg...", name);
-	if (aur_run_makepkg(dir, root, buser) != 0) {
+	if (run_makepkg_thing(dir, root, buser) != 0) {
 		error("failed to build %s", name);
 		int i;
-		for (i = 0; i < g_aur_building.n; i++) {
-			if (strcmp(g_aur_building.v[i], name) == 0) {
-				g_aur_building.v[i] = g_aur_building.v[g_aur_building.n - 1];
-				g_aur_building.n--;
+		for (i = 0; i < g_aur_building_meow.n; i++) {
+			if (strcmp(g_aur_building_meow.v[i], name) == 0) {
+				g_aur_building_meow.v[i] = g_aur_building_meow.v[g_aur_building_meow.n - 1];
+				g_aur_building_meow.n--;
 				break;
 			}
 		}
@@ -609,10 +615,10 @@ int aur_resolve_and_build(config *c, const char *name) {
 	DIR *d = opendir(dir);
 	if (!d) {
 		int i;
-		for (i = 0; i < g_aur_building.n; i++) {
-			if (strcmp(g_aur_building.v[i], name) == 0) {
-				g_aur_building.v[i] = g_aur_building.v[g_aur_building.n - 1];
-				g_aur_building.n--;
+		for (i = 0; i < g_aur_building_meow.n; i++) {
+			if (strcmp(g_aur_building_meow.v[i], name) == 0) {
+				g_aur_building_meow.v[i] = g_aur_building_meow.v[g_aur_building_meow.n - 1];
+				g_aur_building_meow.n--;
 				break;
 			}
 		}
@@ -626,12 +632,12 @@ int aur_resolve_and_build(config *c, const char *name) {
 	char dbg[128];
 	snprintf(dbg, sizeof dbg, "%s-debug-", name);
 	while ((de = readdir(d)) != NULL) {
-		if (!(endswith(de->d_name, ".pkg.tar.zst") || endswith(de->d_name, ".pkg.tar.xz") ||
-		      endswith(de->d_name, ".pkg.tar.gz") || endswith(de->d_name, ".pkg.tar")))
+		if (!(ends_with(de->d_name, ".pkg.tar.zst") || ends_with(de->d_name, ".pkg.tar.xz") ||
+		      ends_with(de->d_name, ".pkg.tar.gz") || ends_with(de->d_name, ".pkg.tar")))
 			continue;
 		if (fallback[0] == '\0') snprintf(fallback, sizeof fallback, "%s/%s", dir, de->d_name);
-		if (startswith(de->d_name, dbg)) continue;
-		if (startswith(de->d_name, pf) && found[0] == '\0') {
+		if (begins_with(de->d_name, dbg)) continue;
+		if (begins_with(de->d_name, pf) && found[0] == '\0') {
 			snprintf(found, sizeof found, "%s/%s", dir, de->d_name);
 		}
 	}
@@ -640,42 +646,43 @@ int aur_resolve_and_build(config *c, const char *name) {
 	if (found[0] == '\0') {
 		error("makepkg finished but no package file was produced for %s", name);
 		int i;
-		for (i = 0; i < g_aur_building.n; i++) {
-			if (strcmp(g_aur_building.v[i], name) == 0) {
-				g_aur_building.v[i] = g_aur_building.v[g_aur_building.n - 1];
-				g_aur_building.n--;
+		for (i = 0; i < g_aur_building_meow.n; i++) {
+			if (strcmp(g_aur_building_meow.v[i], name) == 0) {
+				g_aur_building_meow.v[i] = g_aur_building_meow.v[g_aur_building_meow.n - 1];
+				g_aur_building_meow.n--;
 				break;
 			}
 		}
 		return -1;
 	}
 	info("Installing AUR dependency %s...", name);
-	if (install_pkgfile(c, found) != 0) {
+	if (install_one_file(c, found) != 0) {
 		error("failed to install built package %s", name);
 		int i;
-		for (i = 0; i < g_aur_building.n; i++) {
-			if (strcmp(g_aur_building.v[i], name) == 0) {
-				g_aur_building.v[i] = g_aur_building.v[g_aur_building.n - 1];
-				g_aur_building.n--;
+		for (i = 0; i < g_aur_building_meow.n; i++) {
+			if (strcmp(g_aur_building_meow.v[i], name) == 0) {
+				g_aur_building_meow.v[i] = g_aur_building_meow.v[g_aur_building_meow.n - 1];
+				g_aur_building_meow.n--;
 				break;
 			}
 		}
 		return -1;
 	}
 	int i;
-	for (i = 0; i < g_aur_building.n; i++) {
-		if (strcmp(g_aur_building.v[i], name) == 0) {
-			g_aur_building.v[i] = g_aur_building.v[g_aur_building.n - 1];
-			g_aur_building.n--;
+	for (i = 0; i < g_aur_building_meow.n; i++) {
+		if (strcmp(g_aur_building_meow.v[i], name) == 0) {
+			g_aur_building_meow.v[i] = g_aur_building_meow.v[g_aur_building_meow.n - 1];
+			g_aur_building_meow.n--;
 			break;
 		}
 	}
 	return 0;
 }
 
-static int aur_build_install_ver(config *c, const char *name, const char *known_ver, txn *t) {
-	if (!aur_enabled(c)) return -1;
-	if (aur_malware_check(c, name)) {
+// cached build? reuse it. otherwise snapshot, makepkg, sniff tarball, install.
+static int build_install_aur_version(config *c, const char *name, const char *known_ver, meow_txn *t) {
+	if (!aur_is_on(c)) return -1;
+	if (is_aur_malware(c, name)) {
 		error("refusing to install '%s': listed as AUR malware (https://github.com/DeSynkro/aur-scan)", name);
 		return -1;
 	}
@@ -684,7 +691,7 @@ static int aur_build_install_ver(config *c, const char *name, const char *known_
 	if (known_ver && *known_ver) {
 		snprintf(want_ver, sizeof want_ver, "%s", known_ver);
 	} else {
-		lookup = aur_pkg_latest_version(c, name, want_ver, sizeof want_ver);
+		lookup = latest_aur_version(c, name, want_ver, sizeof want_ver);
 		if (lookup == 0) {
 			warn("%s: not found in the AUR", name);
 			return -1;
@@ -696,14 +703,14 @@ static int aur_build_install_ver(config *c, const char *name, const char *known_
 		return -1;
 	}
 	int root = geteuid() == 0;
-	const char *buser = root ? invoking_user_name() : NULL;
+	const char *buser = root ? who_asked_for_this() : NULL;
 	if (root && !buser) {
 		error("cannot run makepkg as root; run 'nya aur install %s' without sudo/doas", name);
 		return -1;
 	}
 	char build[4096];
 	build_dir_for(buser, build, sizeof build);
-	mkdir_p(build, 0755);
+	make_dirs_go_brrr(build, 0755);
 	if (root && buser) {
 		struct passwd *pw = getpwnam(buser);
 		if (pw) chown(build, pw->pw_uid, pw->pw_gid);
@@ -712,32 +719,32 @@ static int aur_build_install_ver(config *c, const char *name, const char *known_
 	snprintf(dir, sizeof dir, "%s/%s", build, name);
 	pkg *cached = NULL;
 	pkg *cached_fallback = NULL;
-	if (!g_clean && is_dir(dir)) {
+	if (!g_no_cache && is_a_folder(dir)) {
 		DIR *cd = opendir(dir);
 		if (cd) {
 			struct dirent *de;
 			char dbg[128];
 			snprintf(dbg, sizeof dbg, "%s-debug-", name);
 			while ((de = readdir(cd)) != NULL) {
-				if (!(endswith(de->d_name, ".pkg.tar.zst") || endswith(de->d_name, ".pkg.tar.xz") ||
-				      endswith(de->d_name, ".pkg.tar.gz") || endswith(de->d_name, ".pkg.tar")))
+				if (!(ends_with(de->d_name, ".pkg.tar.zst") || ends_with(de->d_name, ".pkg.tar.xz") ||
+				      ends_with(de->d_name, ".pkg.tar.gz") || ends_with(de->d_name, ".pkg.tar")))
 					continue;
-				if (startswith(de->d_name, dbg)) continue;
+				if (begins_with(de->d_name, dbg)) continue;
 				char cand[4400];
 				snprintf(cand, sizeof cand, "%s/%s", dir, de->d_name);
-				pkg *pc = pkg_new("aur");
-				pc->filename = xstrdup(cand);
-				if (pkg_scan_archive(c, cand, pc) == 0) {
+				pkg *pc = new_meowpkg("aur");
+				pc->filename = dupe_string(cand);
+				if (sniff_pkg_archive(c, cand, pc) == 0) {
 					int version_ok = want_ver[0] && pc->version && strcmp(pc->version, want_ver) == 0;
 					if (version_ok) {
-						pkg_free(cached);
+						free_meowpkg(cached);
 						cached = pc;
 						break;
 					}
 					if (!cached_fallback) cached_fallback = pc;
-					else pkg_free(pc);
+					else free_meowpkg(pc);
 				} else {
-					pkg_free(pc);
+					free_meowpkg(pc);
 				}
 			}
 			closedir(cd);
@@ -747,14 +754,14 @@ static int aur_build_install_ver(config *c, const char *name, const char *known_
 		cached = cached_fallback;
 		cached_fallback = NULL;
 	}
-	pkg_free(cached_fallback);
+	free_meowpkg(cached_fallback);
 	if (cached) {
 		info("Reusing cached AUR package %s-%s", cached->name, cached->version);
-		txn_add_add(t, cached);
+		txn_add_thing(t, cached);
 		return 0;
 	}
-	rm_rf(dir);
-	mkdir_p(dir, 0755);
+	yeet_path(dir);
+	make_dirs_go_brrr(dir, 0755);
 	char url[4600];
 	snprintf(url, sizeof url, "%s/cgit/aur.git/snapshot/%s.tar.gz", c->aurbase, name);
 	char tarball[4400];
@@ -763,7 +770,7 @@ static int aur_build_install_ver(config *c, const char *name, const char *known_
 	int dlrc = -1;
 	int attempt;
 	for (attempt = 0; attempt < 3; attempt++) {
-		dlrc = download_url(c, url, tarball);
+		dlrc = download_url_thing(c, url, tarball);
 		if (dlrc == 0) break;
 		if (attempt < 2) {
 			warn("AUR snapshot download failed, retrying...");
@@ -780,12 +787,12 @@ static int aur_build_install_ver(config *c, const char *name, const char *known_
 	}
 	char pkgbuild[4400];
 	snprintf(pkgbuild, sizeof pkgbuild, "%s/PKGBUILD", dir);
-	if (!is_file(pkgbuild)) {
+	if (!is_a_file(pkgbuild)) {
 		error("no PKGBUILD found in AUR snapshot for %s", name);
 		return -1;
 	}
 	info("Resolving AUR dependencies for %s...", name);
-	aur_resolve_deps(c, name);
+	resolve_aur_deps(c, name);
 	if (root && buser) {
 		struct passwd *pw = getpwnam(buser);
 		if (!pw) {
@@ -824,13 +831,13 @@ static int aur_build_install_ver(config *c, const char *name, const char *known_
 	char dbg[128];
 	snprintf(dbg, sizeof dbg, "%s-debug-", name);
 	while ((de = readdir(d)) != NULL) {
-		if (!(endswith(de->d_name, ".pkg.tar.zst") || endswith(de->d_name, ".pkg.tar.xz") ||
-		      endswith(de->d_name, ".pkg.tar.gz") || endswith(de->d_name, ".pkg.tar"))) {
+		if (!(ends_with(de->d_name, ".pkg.tar.zst") || ends_with(de->d_name, ".pkg.tar.xz") ||
+		      ends_with(de->d_name, ".pkg.tar.gz") || ends_with(de->d_name, ".pkg.tar"))) {
 			continue;
 		}
 		if (fallback[0] == '\0') snprintf(fallback, sizeof fallback, "%s/%s", dir, de->d_name);
-		if (startswith(de->d_name, dbg)) continue;
-		if (startswith(de->d_name, pf) && found[0] == '\0') {
+		if (begins_with(de->d_name, dbg)) continue;
+		if (begins_with(de->d_name, pf) && found[0] == '\0') {
 			snprintf(found, sizeof found, "%s/%s", dir, de->d_name);
 		}
 	}
@@ -840,22 +847,22 @@ static int aur_build_install_ver(config *c, const char *name, const char *known_
 		error("makepkg finished but no package file was produced for %s", name);
 		return -1;
 	}
-	pkg *p = pkg_new("aur");
-	p->filename = xstrdup(found);
-	if (pkg_scan_archive(c, found, p) != 0) {
-		pkg_free(p);
+	pkg *p = new_meowpkg("aur");
+	p->filename = dupe_string(found);
+	if (sniff_pkg_archive(c, found, p) != 0) {
+		free_meowpkg(p);
 		return -1;
 	}
 	info("Built %s-%s mreow~", p->name, p->version);
-	txn_add_add(t, p);
+	txn_add_thing(t, p);
 	return 0;
 }
 
-int aur_build_install(config *c, const char *name, txn *t) {
-	return aur_build_install_ver(c, name, NULL, t);
+int build_install_aur(config *c, const char *name, meow_txn *t) {
+	return build_install_aur_version(c, name, NULL, t);
 }
 
-static int aur_name_ignored(config *c, const char *name) {
+static int aur_name_is_ignored(config *c, const char *name) {
 	int i;
 	for (i = 0; i < c->ignorepkg.n; i++) {
 		if (fnmatch(c->ignorepkg.v[i], name, 0) == 0) return 1;
@@ -863,34 +870,35 @@ static int aur_name_ignored(config *c, const char *name) {
 	return 0;
 }
 
-int aur_update(config *c, txn *t) {
+// foreign packages = not in repos. ask AUR if they have newer versions, then build them.
+int update_aur_stuff(config *c, meow_txn *t) {
 	if (!c->aur) return 0;
-	strs foreign;
+	meow_list foreign;
 	memset(&foreign, 0, sizeof foreign);
 	int i;
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *l = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *l = g_installed_pkgs[i];
 		if (!l->name) continue;
 		if (l->is_host) continue;
 		if (l->is_url) continue;
-		if (db_find_sync(l->name)) continue;
+		if (find_sync_pkg(l->name)) continue;
 		int seen = 0;
 		int fj;
 		for (fj = 0; fj < foreign.n; fj++) {
 			if (strcmp(foreign.v[fj], l->name) == 0) { seen = 1; break; }
 		}
-		if (!seen) strs_add(&foreign, l->name);
+		if (!seen) meow_list_add(&foreign, l->name);
 	}
 	if (foreign.n == 0) {
-		strs_free(&foreign);
+		meow_list_free(&foreign);
 		return 0;
 	}
 	info("checking for AUR updates for %d foreign package(s)", foreign.n);
 	int updated = 0;
 	int nfound = 0;
-	strs tobuild;
+	meow_list tobuild;
 	memset(&tobuild, 0, sizeof tobuild);
-	strs buildver;
+	meow_list buildver;
 	memset(&buildver, 0, sizeof buildver);
 	const int batch = 100;
 	int b;
@@ -907,7 +915,7 @@ int aur_update(config *c, txn *t) {
 		}
 		char *data;
 		long len;
-		if (dl_url(c, url, &data, &len) != 0) {
+		if (download_memory(c, url, &data, &len) != 0) {
 			warn("failed to query the AUR for updates");
 			break;
 		}
@@ -924,28 +932,28 @@ int aur_update(config *c, txn *t) {
 			const char *v = json_str(json_get(r, "Version"));
 			if (!n || !v) continue;
 			nfound++;
-			pkg *l = db_find_local(n);
+			pkg *l = find_local_pkg(n);
 			if (!l || !l->version) continue;
-			if (vercmp(v, l->version) <= 0) continue;
-			if (aur_name_ignored(c, n)) {
+			if (version_fight(v, l->version) <= 0) continue;
+			if (aur_name_is_ignored(c, n)) {
 				warn("%s: ignoring AUR upgrade (%s => %s)", n, l->version, v);
 				continue;
 			}
-			if (strs_has(&c->holdpkg, n)) {
-				if (!yesno("%s-%s: upgrade? ", n, v)) {
+			if (meow_list_has(&c->holdpkg, n)) {
+				if (!ask_yes_no("%s-%s: upgrade? ", n, v)) {
 					warn("%s: ignoring AUR upgrade (holdpkg)", n);
 					continue;
 				}
 			}
-			if (aur_malware_check(c, n)) {
+			if (is_aur_malware(c, n)) {
 				warn("%s: skipping upgrade: listed as AUR malware (https://github.com/DeSynkro/aur-scan)", n);
 				continue;
 			}
 			printf("%saur/%s%s %s%s%s -> %s%s%s\n", col_magenta(), n, col_reset(),
 			       col_bold(), l->version, col_reset(), col_green(), v, col_reset());
-			if (!strs_has(&tobuild, n)) {
-				strs_add(&tobuild, n);
-				strs_add(&buildver, v);
+			if (!meow_list_has(&tobuild, n)) {
+				meow_list_add(&tobuild, n);
+				meow_list_add(&buildver, v);
 			}
 			updated++;
 		}
@@ -953,48 +961,48 @@ int aur_update(config *c, txn *t) {
 	}
 	if (tobuild.n > 0) {
 		int root = geteuid() == 0;
-		const char *buser = root ? invoking_user_name() : NULL;
+		const char *buser = root ? who_asked_for_this() : NULL;
 		char build[4096];
 		build_dir_for(buser, build, sizeof build);
-		mkdir_p(build, 0755);
+		make_dirs_go_brrr(build, 0755);
 		if (root && buser) {
 			struct passwd *pw = getpwnam(buser);
 			if (pw) chown(build, pw->pw_uid, pw->pw_gid);
 		}
-		dl *jobs = xcalloc(tobuild.n, sizeof *jobs);
-		char **tarballs = xcalloc(tobuild.n, sizeof *tarballs);
-		char **dirs = xcalloc(tobuild.n, sizeof *dirs);
+		download_job *jobs = gimme_zeroed_mem(tobuild.n, sizeof *jobs);
+		char **tarballs = gimme_zeroed_mem(tobuild.n, sizeof *tarballs);
+		char **dirs = gimme_zeroed_mem(tobuild.n, sizeof *dirs);
 		int i;
 		for (i = 0; i < tobuild.n; i++) {
 			char d[4300];
 			snprintf(d, sizeof d, "%s/%s", build, tobuild.v[i]);
-			dirs[i] = xstrdup(d);
+			dirs[i] = dupe_string(d);
 			char tb[4400];
 			snprintf(tb, sizeof tb, "%s/%s.tar.gz", d, tobuild.v[i]);
-			tarballs[i] = xstrdup(tb);
-			mkdir_p(d, 0755);
+			tarballs[i] = dupe_string(tb);
+			make_dirs_go_brrr(d, 0755);
 			if (root && buser) {
 				struct passwd *pw = getpwnam(buser);
 				if (pw) chown(d, pw->pw_uid, pw->pw_gid);
 			}
-			if (!g_clean && is_file(tb)) {
+			if (!g_no_cache && is_a_file(tb)) {
 				jobs[i].ok = 1;
 				continue;
 			}
-			jobs[i].dest = xstrdup(tb);
-			jobs[i].urls = xcalloc(1, sizeof(char *));
+			jobs[i].dest = dupe_string(tb);
+			jobs[i].urls = gimme_zeroed_mem(1, sizeof(char *));
 			char url[4600];
 			snprintf(url, sizeof url, "%s/cgit/aur.git/snapshot/%s.tar.gz", c->aurbase, tobuild.v[i]);
-			jobs[i].urls[0] = xstrdup(url);
+			jobs[i].urls[0] = dupe_string(url);
 			jobs[i].nurls = 1;
 		}
-		dl_parallel(c, jobs, tobuild.n);
+		download_many(c, jobs, tobuild.n);
 		for (i = 0; i < tobuild.n; i++) {
-			if (!jobs[i].ok && !is_file(tarballs[i])) {
+			if (!jobs[i].ok && !is_a_file(tarballs[i])) {
 				error("failed to download AUR snapshot for %s", tobuild.v[i]);
-				strs_free(&tobuild);
-				strs_free(&buildver);
-				strs_free(&foreign);
+				meow_list_free(&tobuild);
+				meow_list_free(&buildver);
+				meow_list_free(&foreign);
 				free(tarballs); free(dirs); free(jobs);
 				return -1;
 			}
@@ -1013,17 +1021,17 @@ int aur_update(config *c, txn *t) {
 		free(dirs);
 		free(jobs);
 		for (i = 0; i < tobuild.n; i++) {
-			if (aur_build_install_ver(c, tobuild.v[i], i < buildver.n ? buildver.v[i] : NULL, t) != 0) {
-				strs_free(&tobuild);
-				strs_free(&buildver);
-				strs_free(&foreign);
+			if (build_install_aur_version(c, tobuild.v[i], i < buildver.n ? buildver.v[i] : NULL, t) != 0) {
+				meow_list_free(&tobuild);
+				meow_list_free(&buildver);
+				meow_list_free(&foreign);
 				return -1;
 			}
 		}
 	}
-	strs_free(&tobuild);
-	strs_free(&buildver);
-	strs_free(&foreign);
+	meow_list_free(&tobuild);
+	meow_list_free(&buildver);
+	meow_list_free(&foreign);
 	if (updated == 0 && nfound > 0) msg("no AUR updates available mreow~");
 	return 0;
 }

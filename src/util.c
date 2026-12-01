@@ -1,10 +1,13 @@
+// util.c — the junk drawer: strings, maps, hashing, files, processes, prompts,
+// progress bars, and cat noises. if it feels like stdlib but isn't, it's here.
+
 #include "nya.h"
 
 #if defined(__x86_64__) && defined(__GNUC__)
 #include <x86intrin.h>
 #include <cpuid.h>
 
-static int sha_use_ni(void) {
+static int hashy_can_use_ni(void) {
 	static int cached = -1;
 	if (cached < 0) {
 		unsigned int a, b, c, d;
@@ -17,7 +20,8 @@ static int sha_use_ni(void) {
 }
 
 __attribute__((target("sha,sse4.1")))
-static void sha256_ni_blocks(uint32_t state[8], const uint8_t *data, size_t len) {
+static // intel SHA instructions. looks like alien runes. it's still just sha-256.
+void hashy_ni_blocks(uint32_t state[8], const uint8_t *data, size_t len) {
 	__m128i STATE0, STATE1, MSG, TMP;
 	__m128i MSG0, MSG1, MSG2, MSG3;
 	__m128i ABEF_SAVE, CDGH_SAVE;
@@ -164,7 +168,7 @@ static void sha256_ni_blocks(uint32_t state[8], const uint8_t *data, size_t len)
 	_mm_storeu_si128((__m128i *)&state[4], STATE1);
 }
 #else
-static int sha_use_ni(void) {
+static int hashy_can_use_ni(void) {
 	return 0;
 }
 #endif
@@ -180,11 +184,11 @@ static const uint32_t K[64] = {
 	0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
 };
 
-static uint32_t rotr(uint32_t x, int n) {
+static uint32_t spin_right(uint32_t x, int n) {
 	return (x >> n) | (x << (32 - n));
 }
 
-static void sha256_block(sha256_t *c, const uint8_t *p) {
+static void hashy_block(hashy_ctx *c, const uint8_t *p) {
 	uint32_t w[64];
 	uint32_t a, b, cc, d, e, f, g, h, t1, t2, i;
 	for (i = 0; i < 16; i++) {
@@ -192,16 +196,16 @@ static void sha256_block(sha256_t *c, const uint8_t *p) {
 		       ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
 	}
 	for (i = 16; i < 64; i++) {
-		uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-		uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+		uint32_t s0 = spin_right(w[i - 15], 7) ^ spin_right(w[i - 15], 18) ^ (w[i - 15] >> 3);
+		uint32_t s1 = spin_right(w[i - 2], 17) ^ spin_right(w[i - 2], 19) ^ (w[i - 2] >> 10);
 		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
 	}
 	a = c->s[0]; b = c->s[1]; cc = c->s[2]; d = c->s[3];
 	e = c->s[4]; f = c->s[5]; g = c->s[6]; h = c->s[7];
 	for (i = 0; i < 64; i++) {
-		uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+		uint32_t S1 = spin_right(e, 6) ^ spin_right(e, 11) ^ spin_right(e, 25);
 		uint32_t ch = (e & f) ^ (~e & g);
-		uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+		uint32_t S0 = spin_right(a, 2) ^ spin_right(a, 13) ^ spin_right(a, 22);
 		uint32_t maj = (a & b) ^ (a & cc) ^ (b & cc);
 		t1 = h + S1 + ch + K[i] + w[i];
 		t2 = S0 + maj;
@@ -212,17 +216,19 @@ static void sha256_block(sha256_t *c, const uint8_t *p) {
 	c->s[4] += e; c->s[5] += f; c->s[6] += g; c->s[7] += h;
 }
 
-void sha256_init(sha256_t *c) {
+// sha-256 starts with eight magic numbers. do not ask. they are the vibes.
+void hashy_start(hashy_ctx *c) {
 	c->s[0] = 0x6a09e667; c->s[1] = 0xbb67ae85; c->s[2] = 0x3c6ef372; c->s[3] = 0xa54ff53a;
 	c->s[4] = 0x510e527f; c->s[5] = 0x9b05688c; c->s[6] = 0x1f83d9ab; c->s[7] = 0x5be0cd19;
 	c->len = 0;
 	c->blen = 0;
 }
 
-void sha256_update(sha256_t *c, const void *d, size_t n) {
+// feed bytes in. when a full 64-byte block appears, mix it until it behaves.
+void hashy_feed(hashy_ctx *c, const void *d, size_t n) {
 	const uint8_t *p = d;
 	c->len += n;
-	if (sha_use_ni()) {
+	if (hashy_can_use_ni()) {
 		if (c->blen > 0) {
 			size_t take = 64 - c->blen;
 			if (take > n) take = n;
@@ -231,13 +237,13 @@ void sha256_update(sha256_t *c, const void *d, size_t n) {
 			p += take;
 			n -= take;
 			if (c->blen == 64) {
-				sha256_ni_blocks(c->s, c->buf, 64);
+				hashy_ni_blocks(c->s, c->buf, 64);
 				c->blen = 0;
 			}
 		}
 		size_t nb = n & ~(size_t)63;
 		if (nb > 0) {
-			sha256_ni_blocks(c->s, p, nb);
+			hashy_ni_blocks(c->s, p, nb);
 			p += nb;
 			n -= nb;
 		}
@@ -255,66 +261,68 @@ void sha256_update(sha256_t *c, const void *d, size_t n) {
 		p += take;
 		n -= take;
 		if (c->blen == 64) {
-			sha256_block(c, c->buf);
+			hashy_block(c, c->buf);
 			c->blen = 0;
 		}
 	}
 }
 
-void sha256_final(sha256_t *c, char out[65]) {
+// pad, append the bit length, then print 64 hex characters. hash go brrr.
+void hashy_finish(hashy_ctx *c, char out[65]) {
 	uint64_t bits = c->len * 8;
 	uint8_t pad = 0x80;
-	sha256_update(c, &pad, 1);
+	hashy_feed(c, &pad, 1);
 	uint8_t z = 0;
-	while (c->blen != 56) sha256_update(c, &z, 1);
+	while (c->blen != 56) hashy_feed(c, &z, 1);
 	uint8_t lenb[8];
 	int i;
 	for (i = 0; i < 8; i++) lenb[i] = (uint8_t)(bits >> (56 - i * 8));
-	sha256_update(c, lenb, 8);
+	hashy_feed(c, lenb, 8);
 	for (i = 0; i < 8; i++) {
 		snprintf(out + i * 8, 9, "%08x", c->s[i]);
 	}
 	out[64] = '\0';
 }
 
-void sha256_buf(const void *d, size_t n, char out[65]) {
-	sha256_t c;
-	sha256_init(&c);
-	sha256_update(&c, d, n);
-	sha256_final(&c, out);
+void hashy_buffer(const void *d, size_t n, char out[65]) {
+	hashy_ctx c;
+	hashy_start(&c);
+	hashy_feed(&c, d, n);
+	hashy_finish(&c, out);
 }
 
-int sha256_file(const char *path, char out[65]) {
+int hashy_file(const char *path, char out[65]) {
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) return -1;
-	sha256_t c;
-	sha256_init(&c);
+	hashy_ctx c;
+	hashy_start(&c);
 	uint8_t buf[65536];
 	ssize_t got;
-	while ((got = read(fd, buf, sizeof buf)) > 0) sha256_update(&c, buf, got);
+	while ((got = read(fd, buf, sizeof buf)) > 0) hashy_feed(&c, buf, got);
 	close(fd);
 	if (got < 0) return -1;
-	sha256_final(&c, out);
+	hashy_finish(&c, out);
 	return 0;
 }
 
-void strs_add(strs *s, const char *x) {
+// push a copy. if the shelf is full, double it. this is the whole dynamic array trick :3
+void meow_list_add(meow_list *s, const char *x) {
 	if (s->n == s->cap) {
 		s->cap = s->cap ? s->cap * 2 : 8;
-		s->v = xrealloc(s->v, s->cap * sizeof(char *));
+		s->v = grow_mem(s->v, s->cap * sizeof(char *));
 	}
-	s->v[s->n++] = xstrdup(x);
+	s->v[s->n++] = dupe_string(x);
 }
 
-void strs_add_own(strs *s, char *x) {
+void meow_list_add_own(meow_list *s, char *x) {
 	if (s->n == s->cap) {
 		s->cap = s->cap ? s->cap * 2 : 8;
-		s->v = xrealloc(s->v, s->cap * sizeof(char *));
+		s->v = grow_mem(s->v, s->cap * sizeof(char *));
 	}
 	s->v[s->n++] = x;
 }
 
-void strs_free(strs *s) {
+void meow_list_free(meow_list *s) {
 	int i;
 	for (i = 0; i < s->n; i++) free(s->v[i]);
 	free(s->v);
@@ -322,7 +330,7 @@ void strs_free(strs *s) {
 	s->n = s->cap = 0;
 }
 
-int strs_has(const strs *s, const char *x) {
+int meow_list_has(const meow_list *s, const char *x) {
 	int i;
 	for (i = 0; i < s->n; i++) {
 		if (strcmp(s->v[i], x) == 0) return 1;
@@ -330,14 +338,14 @@ int strs_has(const strs *s, const char *x) {
 	return 0;
 }
 
-void strs_split_ws(const char *line, strs *out) {
+void meow_list_split_ws(const char *line, meow_list *out) {
 	const char *p = line;
 	while (*p) {
 		while (*p && isspace((unsigned char)*p)) p++;
 		if (!*p) break;
 		const char *start = p;
 		while (*p && !isspace((unsigned char)*p)) p++;
-		strs_add_own(out, xstrndup(start, p - start));
+		meow_list_add_own(out, dupe_string_n(start, p - start));
 	}
 }
 
@@ -350,46 +358,47 @@ static uint64_t fnv1a(const char *k) {
 	return h;
 }
 
-hmap *hmap_new(int n) {
-	hmap *m = xcalloc(1, sizeof *m);
+// hash map go brrr. fnv1a picks the bucket, collisions share a chain.
+meow_map *new_meow_map(int n) {
+	meow_map *m = gimme_zeroed_mem(1, sizeof *m);
 	m->n = n > 0 ? n : 64;
-	m->buckets = xcalloc(m->n, sizeof(hnode *));
+	m->buckets = gimme_zeroed_mem(m->n, sizeof(meow_map_node *));
 	return m;
 }
 
-void hmap_put(hmap *m, const char *k, void *v) {
+void meow_map_put(meow_map *m, const char *k, void *v) {
 	uint64_t h = fnv1a(k) % m->n;
-	hnode *node;
+	meow_map_node *node;
 	for (node = m->buckets[h]; node; node = node->next) {
 		if (strcmp(node->k, k) == 0) {
 			node->v = v;
 			return;
 		}
 	}
-	node = xmalloc(sizeof *node);
-	node->k = xstrdup(k);
+	node = gimme_mem(sizeof *node);
+	node->k = dupe_string(k);
 	node->v = v;
 	node->next = m->buckets[h];
 	m->buckets[h] = node;
 }
 
-void *hmap_get(hmap *m, const char *k) {
+void *meow_map_get(meow_map *m, const char *k) {
 	uint64_t h = fnv1a(k) % m->n;
-	hnode *node;
+	meow_map_node *node;
 	for (node = m->buckets[h]; node; node = node->next) {
 		if (strcmp(node->k, k) == 0) return node->v;
 	}
 	return NULL;
 }
 
-int hmap_has(hmap *m, const char *k) {
-	return hmap_get(m, k) != NULL;
+int meow_map_has(meow_map *m, const char *k) {
+	return meow_map_get(m, k) != NULL;
 }
 
-void hmap_del(hmap *m, const char *k) {
+void meow_map_del(meow_map *m, const char *k) {
 	uint64_t h = fnv1a(k) % m->n;
-	hnode *node = m->buckets[h];
-	hnode *prev = NULL;
+	meow_map_node *node = m->buckets[h];
+	meow_map_node *prev = NULL;
 	while (node) {
 		if (strcmp(node->k, k) == 0) {
 			if (prev) prev->next = node->next;
@@ -403,13 +412,13 @@ void hmap_del(hmap *m, const char *k) {
 	}
 }
 
-void hmap_free(hmap *m) {
+void meow_map_free(meow_map *m) {
 	if (!m) return;
 	int i;
 	for (i = 0; i < m->n; i++) {
-		hnode *node = m->buckets[i];
+		meow_map_node *node = m->buckets[i];
 		while (node) {
-			hnode *next = node->next;
+			meow_map_node *next = node->next;
 			free(node->k);
 			free(node);
 			node = next;
@@ -419,7 +428,7 @@ void hmap_free(hmap *m) {
 	free(m);
 }
 
-char *xstrdup(const char *s) {
+char *dupe_string(const char *s) {
 	char *r = strdup(s);
 	if (!r) {
 		fprintf(stderr, "nya: out of memory\n");
@@ -428,7 +437,7 @@ char *xstrdup(const char *s) {
 	return r;
 }
 
-char *xstrndup(const char *s, size_t n) {
+char *dupe_string_n(const char *s, size_t n) {
 	char *r = strndup(s, n);
 	if (!r) {
 		fprintf(stderr, "nya: out of memory\n");
@@ -437,7 +446,7 @@ char *xstrndup(const char *s, size_t n) {
 	return r;
 }
 
-void *xmalloc(size_t n) {
+void *gimme_mem(size_t n) {
 	void *p = malloc(n ? n : 1);
 	if (!p) {
 		fprintf(stderr, "nya: out of memory\n");
@@ -446,7 +455,7 @@ void *xmalloc(size_t n) {
 	return p;
 }
 
-void *xcalloc(size_t n, size_t m) {
+void *gimme_zeroed_mem(size_t n, size_t m) {
 	void *p = calloc(n ? n : 1, m ? m : 1);
 	if (!p) {
 		fprintf(stderr, "nya: out of memory\n");
@@ -455,7 +464,7 @@ void *xcalloc(size_t n, size_t m) {
 	return p;
 }
 
-void *xrealloc(void *p, size_t n) {
+void *grow_mem(void *p, size_t n) {
 	void *r = realloc(p, n ? n : 1);
 	if (!r) {
 		fprintf(stderr, "nya: out of memory\n");
@@ -464,7 +473,7 @@ void *xrealloc(void *p, size_t n) {
 	return r;
 }
 
-char *trim(char *s) {
+char *trim_whiskers(char *s) {
 	char *end;
 	while (*s && isspace((unsigned char)*s)) s++;
 	end = s + strlen(s);
@@ -473,13 +482,13 @@ char *trim(char *s) {
 	return s;
 }
 
-char *str_lower(char *s) {
+char *lowercase_meow(char *s) {
 	char *p = s;
 	for (; *p; p++) *p = tolower((unsigned char)*p);
 	return s;
 }
 
-int str_ieq(const char *a, const char *b) {
+int same_ignoring_case(const char *a, const char *b) {
 	while (*a && *b) {
 		if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
 		a++;
@@ -488,24 +497,24 @@ int str_ieq(const char *a, const char *b) {
 	return *a == *b;
 }
 
-int startswith(const char *s, const char *p) {
+int begins_with(const char *s, const char *p) {
 	return strncmp(s, p, strlen(p)) == 0;
 }
 
-int endswith(const char *s, const char *p) {
+int ends_with(const char *s, const char *p) {
 	size_t ls = strlen(s), lp = strlen(p);
 	return ls >= lp && strcmp(s + ls - lp, p) == 0;
 }
 
-char *path_join(const char *a, const char *b) {
+char *glue_paths(const char *a, const char *b) {
 	size_t la = strlen(a);
 	int need = la > 0 && a[la - 1] != '/';
-	char *r = xmalloc(la + need + strlen(b) + 1);
+	char *r = gimme_mem(la + need + strlen(b) + 1);
 	sprintf(r, "%s%s%s", a, need ? "/" : "", b);
 	return r;
 }
 
-int mkdir_p(const char *path, mode_t mode) {
+int make_dirs_go_brrr(const char *path, mode_t mode) {
 	char tmp[4096];
 	size_t len = strlen(path);
 	if (len >= sizeof tmp) return -1;
@@ -522,7 +531,7 @@ int mkdir_p(const char *path, mode_t mode) {
 	return 0;
 }
 
-char *read_file(const char *path, long *len) {
+char *slurp_file(const char *path, long *len) {
 	FILE *f = fopen(path, "rb");
 	if (!f) return NULL;
 	if (fseek(f, 0, SEEK_END) != 0) {
@@ -535,7 +544,7 @@ char *read_file(const char *path, long *len) {
 		return NULL;
 	}
 	rewind(f);
-	char *data = xmalloc(sz + 1);
+	char *data = gimme_mem(sz + 1);
 	if (sz > 0 && fread(data, 1, sz, f) != (size_t)sz) {
 		free(data);
 		fclose(f);
@@ -547,16 +556,17 @@ char *read_file(const char *path, long *len) {
 	return data;
 }
 
-int make_temp_near(const char *dest, char *tmpl, size_t n) {
+int temp_file_next_to(const char *dest, char *tmpl, size_t n) {
 	const char *slash = strrchr(dest, '/');
 	if (slash) snprintf(tmpl, n, "%.*s/.nya-tmp-XXXXXX", (int)(slash - dest), dest);
 	else snprintf(tmpl, n, ".nya-tmp-XXXXXX");
 	return mkstemp(tmpl);
 }
 
-int write_file(const char *path, const char *data, long len, mode_t mode) {
+// temp file + rename = atomic. this is how we don't corrupt configs when the laptop dies.
+int spit_file(const char *path, const char *data, long len, mode_t mode) {
 	char tmpl[4300];
-	int fd = make_temp_near(path, tmpl, sizeof tmpl);
+	int fd = temp_file_next_to(path, tmpl, sizeof tmpl);
 	if (fd < 0) return -1;
 	fchmod(fd, mode);
 	long off = 0;
@@ -581,24 +591,24 @@ int write_file(const char *path, const char *data, long len, mode_t mode) {
 	return 0;
 }
 
-int is_dir(const char *p) {
+int is_a_folder(const char *p) {
 	struct stat st;
 	return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-int is_file(const char *p) {
+int is_a_file(const char *p) {
 	struct stat st;
 	return stat(p, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-int file_mtime(const char *p, time_t *out) {
+int file_timestamp(const char *p, time_t *out) {
 	struct stat st;
 	if (stat(p, &st) != 0) return -1;
 	*out = st.st_mtime;
 	return 0;
 }
 
-void fmt_size(long long bytes, char *out, size_t n) {
+void pretty_bytes(long long bytes, char *out, size_t n) {
 	const char *units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
 	int u = 0;
 	double v = (double)bytes;
@@ -610,7 +620,7 @@ void fmt_size(long long bytes, char *out, size_t n) {
 	else snprintf(out, n, "%.2f %s", v, units[u]);
 }
 
-char *now_iso8601(void) {
+char *now_string(void) {
 	static char buf[64];
 	time_t t = time(NULL);
 	struct tm tm;
@@ -619,7 +629,7 @@ char *now_iso8601(void) {
 	return buf;
 }
 
-void rm_rf(const char *path) {
+void yeet_path(const char *path) {
 	struct stat st;
 	if (lstat(path, &st) != 0) return;
 	if (S_ISDIR(st.st_mode)) {
@@ -628,8 +638,8 @@ void rm_rf(const char *path) {
 			struct dirent *e;
 			while ((e = readdir(d)) != NULL) {
 				if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-				char *sub = path_join(path, e->d_name);
-				rm_rf(sub);
+				char *sub = glue_paths(path, e->d_name);
+				yeet_path(sub);
 				free(sub);
 			}
 			closedir(d);
@@ -640,13 +650,14 @@ void rm_rf(const char *path) {
 	}
 }
 
-const char *invoking_user_name(void) {
+const char *who_asked_for_this(void) {
 	const char *u = getenv("DOAS_USER");
 	if (!u || !*u) u = getenv("SUDO_USER");
 	return (u && *u) ? u : NULL;
 }
 
-int run_cmd(char *const argv[]) {
+// fork + exec + wait. the classic "please run this and tell me if it worked" dance.
+int run_thing(char *const argv[]) {
 	pid_t pid = fork();
 	if (pid < 0) return -1;
 	if (pid == 0) {
@@ -681,12 +692,12 @@ static int run_capture_impl(char *const argv[], char **out, int quiet_err) {
 		_exit(127);
 	}
 	close(pipefd[1]);
-	char *buf = xmalloc(65536);
+	char *buf = gimme_mem(65536);
 	long cap = 65536, n = 0;
 	for (;;) {
 		if (n + 1 >= cap) {
 			cap *= 2;
-			buf = xrealloc(buf, cap);
+			buf = grow_mem(buf, cap);
 		}
 		long got = read(pipefd[0], buf + n, cap - n - 1);
 		if (got <= 0) break;
@@ -703,34 +714,34 @@ static int run_capture_impl(char *const argv[], char **out, int quiet_err) {
 	return -1;
 }
 
-int run_capture(char *const argv[], char **out) {
+int run_and_grab(char *const argv[], char **out) {
 	return run_capture_impl(argv, out, 0);
 }
 
-int run_capture_quiet(char *const argv[], char **out) {
+int run_and_grab_quiet(char *const argv[], char **out) {
 	return run_capture_impl(argv, out, 1);
 }
 
-int g_noconfirm = 0;
-int g_overwrite = 0;
-int g_clean = 0;
-int g_rebuild = 0;
-int g_prune = 0;
-int g_color = 0;
-int g_verbose = 0;
-int g_user_mode = 0;
-char *g_user_prefix = NULL;
+int g_no_questions = 0;
+int g_yolo_mode = 0;
+int g_no_cache = 0;
+int g_rebuild_unused = 0;
+int g_prune_orphans = 0;
+int g_pretty_colors = 0;
+int g_yapping = 0;
+int g_tiny_user_mode = 0;
+char *g_user_home = NULL;
 static const char *g_logpath = NULL;
 
-void set_logfile(const char *path) {
+void set_log_thing(const char *path) {
 	g_logpath = path;
 }
 
-void log_alpm(const char *fmt, ...) {
+void log_thing(const char *fmt, ...) {
 	if (!g_logpath) return;
 	FILE *f = fopen(g_logpath, "a");
 	if (!f) return;
-	fprintf(f, "[%s] [NYA] ", now_iso8601());
+	fprintf(f, "[%s] [NYA] ", now_string());
 	va_list ap;
 	va_start(ap, fmt);
 	vfprintf(f, fmt, ap);
@@ -774,7 +785,7 @@ void msg(const char *fmt, ...) {
 	printf("\n");
 }
 
-void bar_draw(const char *label, long long done, long long total) {
+void draw_progress_bar(const char *label, long long done, long long total) {
 	if (total <= 0) return;
 	if (done > total) done = total;
 	int pct = (int)(done * 100 / total);
@@ -788,7 +799,7 @@ void bar_draw(const char *label, long long done, long long total) {
 	fflush(stderr);
 }
 
-void bar_done(void) {
+void finish_progress_bar(void) {
 	fprintf(stderr, "\n");
 	fflush(stderr);
 }
@@ -807,8 +818,9 @@ static int read_key(void) {
 	return c;
 }
 
-int yesno(const char *fmt, ...) {
-	if (g_noconfirm) return 1;
+// raw terminal mode so you can press y without Enter. very important cat UX.
+int ask_yes_no(const char *fmt, ...) {
+	if (g_no_questions) return 1;
 	char buf[512];
 	va_list ap;
 	printf("%s:: %s", col_bold(), col_reset());
@@ -835,13 +847,13 @@ int yesno(const char *fmt, ...) {
 		}
 	}
 	if (!fgets(buf, sizeof buf, stdin)) return 0;
-	trim(buf);
+	trim_whiskers(buf);
 	if (buf[0] == ' ' || buf[0] == '\0' || buf[0] == 'y' || buf[0] == 'Y') return 1;
 	return 0;
 }
 
 static const char *esc(const char *code) {
-	return g_color ? code : "";
+	return g_pretty_colors ? code : "";
 }
 
 const char *col_bold(void) { return esc("\033[1m"); }
@@ -852,7 +864,7 @@ const char *col_cyan(void) { return esc("\033[1;36m"); }
 const char *col_magenta(void) { return esc("\033[1;35m"); }
 const char *col_reset(void) { return esc("\033[0m"); }
 
-int txn_has_systemd_units(txn *t) {
+int has_systemd_junk(meow_txn *t) {
 	int i, j;
 	for (i = 0; i < t->nadd; i++) {
 		pkg *p = t->add[i];
@@ -870,9 +882,9 @@ int txn_has_systemd_units(txn *t) {
 	return 0;
 }
 
-void daemon_reload(void) {
+void reload_daemons(void) {
 	char *argv[] = { (char *)"systemctl", (char *)"daemon-reload", NULL };
-	run_cmd(argv);
+	run_thing(argv);
 }
 
 static int is_driver_pkg(const char *name) {
@@ -883,7 +895,7 @@ static int is_driver_pkg(const char *name) {
 	       strstr(name, "dkms");
 }
 
-void driver_post_install(config *c, txn *t) {
+void poke_drivers(config *c, meow_txn *t) {
 	if (strcmp(c->rootdir, "/") != 0 && c->rootdir[0] != '\0') return;
 	int i, need_mkinitcpio = 0, need_modprobe = 0;
 	for (i = 0; i < t->nadd; i++) {
@@ -896,19 +908,19 @@ void driver_post_install(config *c, txn *t) {
 	if (need_mkinitcpio) {
 		info("rebuilding initramfs...");
 		char *argv[] = { (char *)"mkinitcpio", (char *)"-P", NULL };
-		run_cmd(argv);
+		run_thing(argv);
 	}
 	if (need_modprobe) {
 		info("reloading kernel modules...");
 		char *r1[] = { (char *)"modprobe", (char *)"-r", (char *)"nvidia_drm", (char *)"nvidia_modeset", (char *)"nvidia_uvm", (char *)"nvidia", NULL };
-		run_cmd(r1);
+		run_thing(r1);
 		char *r2[] = { (char *)"modprobe", (char *)"nvidia", NULL };
-		run_cmd(r2);
+		run_thing(r2);
 		char *r3[] = { (char *)"modprobe", (char *)"nvidia_uvm", NULL };
-		run_cmd(r3);
+		run_thing(r3);
 		char *r4[] = { (char *)"modprobe", (char *)"nvidia_modeset", NULL };
-		run_cmd(r4);
+		run_thing(r4);
 		char *r5[] = { (char *)"modprobe", (char *)"nvidia_drm", NULL };
-		run_cmd(r5);
+		run_thing(r5);
 	}
 }

@@ -1,64 +1,67 @@
+// hosts.c — recipes from git, built locally. basically AUR but with a different hat.
+// clone -> instructions -> staged install -> bundle or single file -> icons -> db.
+
 #include "nya.h"
 #include <pwd.h>
 
-typedef struct host_recipe {
+typedef struct host_cookbook {
 	char *repo;
 	char *folder;
-	strs instructions;
+	meow_list instructions;
 	char *binary;
 	char *version;
 	char *desc;
 	char *app;
-	strs dependencies;
+	meow_list dependencies;
 	char fp[65];
-} host_recipe;
+} host_cookbook;
 
-static void host_recipe_free(host_recipe *r) {
+static void free_host_cookbook(host_cookbook *r) {
 	free(r->repo);
 	free(r->folder);
 	free(r->binary);
 	free(r->version);
 	free(r->desc);
 	free(r->app);
-	strs_free(&r->instructions);
-	strs_free(&r->dependencies);
+	meow_list_free(&r->instructions);
+	meow_list_free(&r->dependencies);
 	memset(r, 0, sizeof *r);
 }
 
-static void host_recipe_set(host_recipe *r, const char *sec, const char *line) {
+static void set_host_cookbook_field(host_cookbook *r, const char *sec, const char *line) {
 	if (strcmp(sec, "repo") == 0) {
 		free(r->repo);
-		r->repo = xstrdup(line);
+		r->repo = dupe_string(line);
 	} else if (strcmp(sec, "folder") == 0) {
 		free(r->folder);
-		r->folder = xstrdup(line);
+		r->folder = dupe_string(line);
 	} else if (strcmp(sec, "binary") == 0) {
 		free(r->binary);
-		r->binary = xstrdup(line);
+		r->binary = dupe_string(line);
 	} else if (strcmp(sec, "version") == 0) {
 		free(r->version);
-		r->version = xstrdup(line);
+		r->version = dupe_string(line);
 	} else if (strcmp(sec, "desc") == 0) {
 		free(r->desc);
-		r->desc = xstrdup(line);
+		r->desc = dupe_string(line);
 	} else if (strcmp(sec, "instructions") == 0) {
-		if (*line) strs_add(&r->instructions, line);
+		if (*line) meow_list_add(&r->instructions, line);
 	} else if (strcmp(sec, "app") == 0) {
 		free(r->app);
-		r->app = xstrdup(line);
+		r->app = dupe_string(line);
 	} else if (strcmp(sec, "dependencies") == 0) {
-		if (*line) strs_add(&r->dependencies, line);
+		if (*line) meow_list_add(&r->dependencies, line);
 	}
 }
 
-static int host_recipe_parse(const char *data, host_recipe *r) {
-	char *copy = xstrdup(data);
+static int parse_host_cookbook(const char *data, host_cookbook *r) {
+	char *copy = dupe_string(data);
 	char *line = copy;
 	char *sec = NULL;
 	while (line && *line) {
 		char *nl = strchr(line, '\n');
 		if (nl) *nl = '\0';
-		char *s = trim(line);
+		char *s = trim_whiskers(line);
 		if (*s && *s != '#') {
 			if (*s == '[') {
 				char *end = strchr(s + 1, ']');
@@ -67,7 +70,7 @@ static int host_recipe_parse(const char *data, host_recipe *r) {
 					sec = s + 1;
 				}
 			} else if (sec) {
-				host_recipe_set(r, sec, s);
+				set_host_cookbook_field(r, sec, s);
 			}
 		}
 		line = nl ? nl + 1 : NULL;
@@ -76,14 +79,14 @@ static int host_recipe_parse(const char *data, host_recipe *r) {
 	return r->repo ? 0 : -1;
 }
 
-typedef struct host_entry {
+typedef struct host_index_thing {
 	char *name;
 	char *file;
 	char *desc;
 	char *version;
-} host_entry;
+} host_index_thing;
 
-static void host_entries_free(host_entry *e, int n) {
+static void free_host_entries(host_index_thing *e, int n) {
 	if (!e) return;
 	int i;
 	for (i = 0; i < n; i++) {
@@ -95,43 +98,43 @@ static void host_entries_free(host_entry *e, int n) {
 	free(e);
 }
 
-static int host_index_parse(const char *data, host_entry **out, int *nout) {
-	char *copy = xstrdup(data);
+static int parse_host_index(const char *data, host_index_thing **out, int *nout) {
+	char *copy = dupe_string(data);
 	char *line = copy;
 	char *sec = NULL;
-	host_entry *entries = NULL;
+	host_index_thing *entries = NULL;
 	int n = 0;
 	while (line && *line) {
 		char *nl = strchr(line, '\n');
 		if (nl) *nl = '\0';
-		char *s = trim(line);
+		char *s = trim_whiskers(line);
 		if (*s && *s != '#') {
 			if (*s == '[') {
 				char *end = strchr(s + 1, ']');
 				if (end) {
 					*end = '\0';
-					sec = trim(s + 1);
-					entries = xrealloc(entries, (n + 1) * sizeof *entries);
+					sec = trim_whiskers(s + 1);
+					entries = grow_mem(entries, (n + 1) * sizeof *entries);
 					memset(&entries[n], 0, sizeof entries[n]);
-					entries[n].name = xstrdup(sec);
+					entries[n].name = dupe_string(sec);
 					n++;
 				}
 			} else if (sec) {
 				char *eq = strchr(s, '=');
 				if (eq) {
 					*eq = '\0';
-					char *k = trim(s);
-					char *v = trim(eq + 1);
-					host_entry *e = &entries[n - 1];
-					if (str_ieq(k, "file")) {
+					char *k = trim_whiskers(s);
+					char *v = trim_whiskers(eq + 1);
+					host_index_thing *e = &entries[n - 1];
+					if (same_ignoring_case(k, "file")) {
 						free(e->file);
-						e->file = xstrdup(v);
-					} else if (str_ieq(k, "desc")) {
+						e->file = dupe_string(v);
+					} else if (same_ignoring_case(k, "desc")) {
 						free(e->desc);
-						e->desc = xstrdup(v);
-					} else if (str_ieq(k, "version")) {
+						e->desc = dupe_string(v);
+					} else if (same_ignoring_case(k, "version")) {
 						free(e->version);
-						e->version = xstrdup(v);
+						e->version = dupe_string(v);
 					}
 				}
 			}
@@ -144,29 +147,29 @@ static int host_index_parse(const char *data, host_entry **out, int *nout) {
 	return n > 0 ? 0 : -1;
 }
 
-static int host_index_load(config *c, host_entry **out, int *nout) {
+static int load_host_index(config *c, host_index_thing **out, int *nout) {
 	*out = NULL;
 	*nout = 0;
 	if (!c->hostsrepo || !*c->hostsrepo) return -1;
 	char *data = NULL;
-	if (is_dir(c->hostsrepo)) {
+	if (is_a_folder(c->hostsrepo)) {
 		char p[4600];
 		snprintf(p, sizeof p, "%s/packages.info", c->hostsrepo);
-		if (!is_file(p)) return -1;
-		data = read_file(p, NULL);
+		if (!is_a_file(p)) return -1;
+		data = slurp_file(p, NULL);
 	} else {
 		char url[4600];
 		snprintf(url, sizeof url, "%s/packages.info", c->hostsrepo);
 		long len = 0;
-		if (dl_url(c, url, &data, &len) != 0) return -1;
+		if (download_memory(c, url, &data, &len) != 0) return -1;
 	}
 	if (!data) return -1;
-	int rc = host_index_parse(data, out, nout);
+	int rc = parse_host_index(data, out, nout);
 	free(data);
 	return rc;
 }
 
-static const char *host_index_file(host_entry *e, int n, const char *name) {
+static const char *host_index_filename(host_index_thing *e, int n, const char *name) {
 	int i;
 	for (i = 0; i < n; i++) {
 		if (e[i].name && strcmp(e[i].name, name) == 0 && e[i].file) return e[i].file;
@@ -174,7 +177,8 @@ static const char *host_index_file(host_entry *e, int n, const char *name) {
 	return NULL;
 }
 
-static int host_fetch_recipe(config *c, const char *name, host_recipe *r, int quiet) {
+// recipes can be local dirs or URLs. fingerprint them so updates know when to rebuild.
+static int fetch_host_cookbook(config *c, const char *name, host_cookbook *r, int quiet) {
 	if (!c->hostsrepo || !*c->hostsrepo) {
 		if (!quiet) error("no hosts repo configured (set 'hostsrepo = <url>' in %s)", c->path);
 		return -1;
@@ -182,30 +186,30 @@ static int host_fetch_recipe(config *c, const char *name, host_recipe *r, int qu
 
 	char fbuf[512];
 	const char *fname = name;
-	host_entry *idx = NULL;
+	host_index_thing *idx = NULL;
 	int nidx = 0;
-	if (host_index_load(c, &idx, &nidx) == 0) {
-		const char *f = host_index_file(idx, nidx, name);
+	if (load_host_index(c, &idx, &nidx) == 0) {
+		const char *f = host_index_filename(idx, nidx, name);
 		if (f) {
 			snprintf(fbuf, sizeof fbuf, "%s", f);
 			fname = fbuf;
 		}
 	}
-	host_entries_free(idx, nidx);
-	if (is_dir(c->hostsrepo)) {
+	free_host_entries(idx, nidx);
+	if (is_a_folder(c->hostsrepo)) {
 		char path[4600];
 		snprintf(path, sizeof path, "%s/%s", c->hostsrepo, fname);
-		if (!is_file(path)) {
+		if (!is_a_file(path)) {
 			if (!quiet) error("host '%s' not found in %s", name, c->hostsrepo);
 			return -1;
 		}
-		char *data = read_file(path, NULL);
+		char *data = slurp_file(path, NULL);
 		if (!data) {
 			if (!quiet) error("failed to read recipe for '%s'", name);
 			return -1;
 		}
-		sha256_buf(data, strlen(data), r->fp);
-		int rc = host_recipe_parse(data, r);
+		hashy_buffer(data, strlen(data), r->fp);
+		int rc = parse_host_cookbook(data, r);
 		free(data);
 		if (rc != 0 && !quiet) error("invalid recipe for host '%s' (missing [repo])", name);
 		return rc;
@@ -215,25 +219,25 @@ static int host_fetch_recipe(config *c, const char *name, host_recipe *r, int qu
 	char tmp[4400];
 	snprintf(tmp, sizeof tmp, "/tmp/nya-host-%ld-%s", (long)getpid(), name);
 	if (!quiet) info("Fetching recipe for %s...", name);
-	if ((quiet ? download_url_quiet : download_url)(c, url, tmp) != 0) {
+	if ((quiet ? download_url_quiet : download_url_thing)(c, url, tmp) != 0) {
 		unlink(tmp);
 		if (!quiet) error("failed to fetch recipe for host '%s'", name);
 		return -1;
 	}
-	char *data = read_file(tmp, NULL);
+	char *data = slurp_file(tmp, NULL);
 	unlink(tmp);
 	if (!data) {
 		if (!quiet) error("failed to read recipe for '%s'", name);
 		return -1;
 	}
-	sha256_buf(data, strlen(data), r->fp);
-	int rc = host_recipe_parse(data, r);
+	hashy_buffer(data, strlen(data), r->fp);
+	int rc = parse_host_cookbook(data, r);
 	free(data);
 	if (rc != 0 && !quiet) error("invalid recipe for host '%s' (missing [repo])", name);
 	return rc;
 }
 
-static int host_name_ok(const char *s) {
+static int host_name_is_safe(const char *s) {
 	if (!s || !*s || s[0] == '.' || strchr(s, '/')) return 0;
 	const char *p;
 	for (p = s; *p; p++) {
@@ -263,7 +267,7 @@ static int run_argv_as(const char *user, const char *cwd, char *const argv[]) {
 		if (user) {
 			int n = 0;
 			while (argv[n]) n++;
-			char **args = xcalloc(n + 5, sizeof *args);
+			char **args = gimme_zeroed_mem(n + 5, sizeof *args);
 			args[0] = (char *)"runuser";
 			args[1] = (char *)"-u";
 			args[2] = (char *)user;
@@ -287,7 +291,7 @@ static int run_argv_as(const char *user, const char *cwd, char *const argv[]) {
 
 static char *shq(const char *s) {
 	size_t n = strlen(s);
-	char *out = xmalloc(n * 4 + 3);
+	char *out = gimme_mem(n * 4 + 3);
 	char *p = out;
 	*p++ = '\'';
 	const char *c;
@@ -321,10 +325,10 @@ static char *expand_sudobin(const char *line, const char *sudobin) {
 	}
 	if (occ == 0) {
 		free(q);
-		return xstrdup(line);
+		return dupe_string(line);
 	}
 	size_t n = strlen(line) + (size_t)occ * (ql - tokl) + 1;
-	char *out = xmalloc(n);
+	char *out = gimme_mem(n);
 	char *w = out;
 	p = line;
 	const char *prev = line;
@@ -367,7 +371,7 @@ static int run_sh_as(const char *user, const char *cwd, const char *cmd, int qui
 	return -1;
 }
 
-static void host_build_dir(const char *user, char *out, size_t n) {
+static void host_build_dir_thing(const char *user, char *out, size_t n) {
 	const char *home = NULL;
 	if (user) {
 		struct passwd *pw = getpwnam(user);
@@ -399,14 +403,14 @@ static const char *host_scan_dirs[] = {
 
 static int host_detect_entry(const char *proj, const char *name, const char *folder,
                              char *out, size_t n) {
-	strs found;
+	meow_list found;
 	memset(&found, 0, sizeof found);
 	int i;
 	for (i = 0; host_scan_dirs[i]; i++) {
 		char d[4400];
 		if (host_scan_dirs[i][0]) snprintf(d, sizeof d, "%s/%s", proj, host_scan_dirs[i]);
 		else snprintf(d, sizeof d, "%s", proj);
-		if (!is_dir(d)) continue;
+		if (!is_a_folder(d)) continue;
 		DIR *dp = opendir(d);
 		if (!dp) continue;
 		struct dirent *de;
@@ -418,7 +422,7 @@ static int host_detect_entry(const char *proj, const char *name, const char *fol
 				char rel[4600];
 				if (host_scan_dirs[i][0]) snprintf(rel, sizeof rel, "%s/%s", host_scan_dirs[i], de->d_name);
 				else snprintf(rel, sizeof rel, "%s", de->d_name);
-				strs_add(&found, rel);
+				meow_list_add(&found, rel);
 			}
 		}
 		closedir(dp);
@@ -433,19 +437,19 @@ static int host_detect_entry(const char *proj, const char *name, const char *fol
 			base = base ? base + 1 : found.v[k];
 			if (strcmp(base, pref[pi]) == 0) {
 				snprintf(out, n, "%s", found.v[k]);
-				strs_free(&found);
+				meow_list_free(&found);
 				return 0;
 			}
 		}
 	}
 	if (found.n == 1) {
 		snprintf(out, n, "%s", found.v[0]);
-		strs_free(&found);
+		meow_list_free(&found);
 		return 0;
 	}
 	if (found.n > 1) error("multiple executables found in %s; add [binary] to the recipe", proj);
 	else error("no executable found in %s; add [binary] to the recipe", proj);
-	strs_free(&found);
+	meow_list_free(&found);
 	return -1;
 }
 
@@ -457,7 +461,7 @@ static int has_runtime_artifacts(const char *dir, const char *entryname) {
 	while ((de = readdir(dp)) != NULL) {
 		if (de->d_name[0] == '.') continue;
 		if (strcmp(de->d_name, entryname) == 0) continue;
-		if (endswith(de->d_name, ".so")) {
+		if (ends_with(de->d_name, ".so")) {
 			has = 1;
 			break;
 		}
@@ -472,7 +476,7 @@ static int has_runtime_artifacts(const char *dir, const char *entryname) {
 	return has;
 }
 
-static int host_is_junk(const char *base) {
+static int is_host_junk(const char *base) {
 	static const char *names[] = {
 		"CMakeFiles", "CMakeCache.txt", "cmake_install.cmake",
 		"compile_commands.json", "Makefile", "makefile", "GNUmakefile",
@@ -486,7 +490,7 @@ static int host_is_junk(const char *base) {
 		if (strcmp(base, names[i]) == 0) return 1;
 	}
 	for (i = 0; exts[i]; i++) {
-		if (endswith(base, exts[i])) return 1;
+		if (ends_with(base, exts[i])) return 1;
 	}
 	return 0;
 }
@@ -495,7 +499,7 @@ static int copy_file(const char *src, const char *dst, mode_t mode) {
 	int in = open(src, O_RDONLY);
 	if (in < 0) return -1;
 	char tmpl[4300];
-	int out = make_temp_near(dst, tmpl, sizeof tmpl);
+	int out = temp_file_next_to(dst, tmpl, sizeof tmpl);
 	if (out < 0) {
 		close(in);
 		return -1;
@@ -533,7 +537,7 @@ static int merge_tree(config *c, const char *src, const char *root, pkg *p,
 	struct dirent *de;
 	while ((de = readdir(dp)) != NULL) {
 		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-		if (host_is_junk(de->d_name)) continue;
+		if (is_host_junk(de->d_name)) continue;
 		char spath[4600];
 		snprintf(spath, sizeof spath, "%s/%s", src, de->d_name);
 		char rel[4600];
@@ -544,10 +548,10 @@ static int merge_tree(config *c, const char *src, const char *root, pkg *p,
 		struct stat st;
 		if (lstat(spath, &st) != 0) continue;
 		if (S_ISDIR(st.st_mode)) {
-			mkdir_p(dst, st.st_mode & 07777);
+			make_dirs_go_brrr(dst, st.st_mode & 07777);
 			char rp[4600];
 			snprintf(rp, sizeof rp, "%s/", rel);
-			if (!strs_has(&p->files, rp)) strs_add(&p->files, rp);
+			if (!meow_list_has(&p->files, rp)) meow_list_add(&p->files, rp);
 			merge_tree(c, spath, root, p, rel, total);
 		} else if (S_ISLNK(st.st_mode)) {
 			char target[4096];
@@ -556,18 +560,18 @@ static int merge_tree(config *c, const char *src, const char *root, pkg *p,
 			target[tl] = '\0';
 			unlink(dst);
 			symlink(target, dst);
-			if (!strs_has(&p->files, rel)) strs_add(&p->files, rel);
+			if (!meow_list_has(&p->files, rel)) meow_list_add(&p->files, rel);
 		} else if (S_ISREG(st.st_mode)) {
 			char parent[4600];
 			snprintf(parent, sizeof parent, "%s", dst);
 			char *sl = strrchr(parent, '/');
 			if (sl) {
 				*sl = '\0';
-				if (*parent) mkdir_p(parent, 0755);
+				if (*parent) make_dirs_go_brrr(parent, 0755);
 			}
 			if (copy_file(spath, dst, st.st_mode & 07777) != 0) continue;
 			*total += st.st_size;
-			if (!strs_has(&p->files, rel)) strs_add(&p->files, rel);
+			if (!meow_list_has(&p->files, rel)) meow_list_add(&p->files, rel);
 		}
 	}
 	closedir(dp);
@@ -594,11 +598,12 @@ static int cmake_available(void) {
 	       access("/usr/local/bin/cmake", X_OK) == 0;
 }
 
+// try make install / cmake --install into a sandbox dir. if it fills up, we merge it.
 static int host_try_staged(const char *buildroot, const char *proj, const char *folder,
                            const char *stage, const char *user) {
 	char makefile[4400];
 	snprintf(makefile, sizeof makefile, "%s/Makefile", proj);
-	if (is_file(makefile)) {
+	if (is_a_file(makefile)) {
 		char *qstage = shq(stage);
 		char *qf = shq(folder);
 		char cmd[16384];
@@ -611,8 +616,8 @@ static int host_try_staged(const char *buildroot, const char *proj, const char *
 				free(qf);
 				return 1;
 			}
-			rm_rf(stage);
-			mkdir_p(stage, 0755);
+			yeet_path(stage);
+			make_dirs_go_brrr(stage, 0755);
 		}
 		free(qstage);
 		free(qf);
@@ -624,7 +629,7 @@ static int host_try_staged(const char *buildroot, const char *proj, const char *
 		for (i = 0; dirs[i]; i++) {
 			char cache[4400];
 			snprintf(cache, sizeof cache, "%s/%s/CMakeCache.txt", proj, dirs[i]);
-			if (!is_file(cache)) continue;
+			if (!is_a_file(cache)) continue;
 			char *qstage = shq(stage);
 			char *qf = shq(folder);
 			char cmd[16384];
@@ -634,17 +639,17 @@ static int host_try_staged(const char *buildroot, const char *proj, const char *
 			free(qstage);
 			free(qf);
 			if (rc == 0 && !stage_dir_empty(stage)) return 1;
-			rm_rf(stage);
-			mkdir_p(stage, 0755);
+			yeet_path(stage);
+			make_dirs_go_brrr(stage, 0755);
 		}
 	}
 	return 0;
 }
 
 static int path_inside(const char *dir, const char *path) {
-	size_t dl = strlen(dir);
-	if (strncmp(dir, path, dl) != 0) return 0;
-	return path[dl] == '/' || path[dl] == '\0';
+	size_t download_job = strlen(dir);
+	if (strncmp(dir, path, download_job) != 0) return 0;
+	return path[download_job] == '/' || path[download_job] == '\0';
 }
 
 static int size_dir_name(const char *name) {
@@ -672,8 +677,8 @@ static int host_install_icon_file(config *c, pkg *p, const char *src, long long 
 				const char *gp = strrchr(parent, '/');
 				gp = gp ? gp + 1 : parent;
 				if (size_dir_name(gp)) snprintf(size, sizeof size, "%s", gp);
-				else if (endswith(src, ".svg")) snprintf(size, sizeof size, "scalable");
-			} else if (endswith(src, ".svg")) {
+				else if (ends_with(src, ".svg")) snprintf(size, sizeof size, "scalable");
+			} else if (ends_with(src, ".svg")) {
 				snprintf(size, sizeof size, "scalable");
 			}
 		}
@@ -682,16 +687,16 @@ static int host_install_icon_file(config *c, pkg *p, const char *src, long long 
 	base = base ? base + 1 : src;
 	char dstdir[4400];
 	snprintf(dstdir, sizeof dstdir, "%s/usr/share/icons/hicolor/%s/apps", c->rootdir, size);
-	mkdir_p(dstdir, 0755);
+	make_dirs_go_brrr(dstdir, 0755);
 	char dst[4600];
 	snprintf(dst, sizeof dst, "%s/%s", dstdir, base);
-	if (is_file(dst)) return 0;
+	if (is_a_file(dst)) return 0;
 	if (copy_file(src, dst, 0644) != 0) return -1;
 	struct stat st;
 	if (stat(src, &st) == 0) *total += st.st_size;
 	char rel[4600];
 	snprintf(rel, sizeof rel, "usr/share/icons/hicolor/%s/apps/%s", size, base);
-	if (!strs_has(&p->files, rel)) strs_add(&p->files, rel);
+	if (!meow_list_has(&p->files, rel)) meow_list_add(&p->files, rel);
 	return 0;
 }
 
@@ -703,7 +708,7 @@ static void host_find_icon_name(config *c, pkg *p, const char *appdir, const cha
 	struct dirent *de;
 	while ((de = readdir(dp)) != NULL) {
 		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-		if (host_is_junk(de->d_name)) continue;
+		if (is_host_junk(de->d_name)) continue;
 		char p2[4600];
 		snprintf(p2, sizeof p2, "%s/%s", appdir, de->d_name);
 		struct stat st;
@@ -720,7 +725,7 @@ static void host_find_icon_name(config *c, pkg *p, const char *appdir, const cha
 		char base[512];
 		memcpy(base, de->d_name, bl);
 		base[bl] = '\0';
-		if (str_ieq(base, iconname)) host_install_icon_file(c, p, p2, total);
+		if (same_ignoring_case(base, iconname)) host_install_icon_file(c, p, p2, total);
 	}
 	closedir(dp);
 }
@@ -735,7 +740,7 @@ static void host_scan_logos(config *c, pkg *p, const char *dir, const char *name
 	struct dirent *de;
 	while ((de = readdir(dp)) != NULL) {
 		if (de->d_name[0] == '.') continue;
-		if (host_is_junk(de->d_name)) continue;
+		if (is_host_junk(de->d_name)) continue;
 		if (strcmp(de->d_name, "third_party") == 0 || strcmp(de->d_name, "node_modules") == 0 ||
 		    strcmp(de->d_name, "vendor") == 0) continue;
 		char p2[4600];
@@ -746,7 +751,7 @@ static void host_scan_logos(config *c, pkg *p, const char *dir, const char *name
 			int sub = in_icon;
 			int i;
 			for (i = 0; namedirs[i]; i++) {
-				if (str_ieq(de->d_name, namedirs[i])) sub = 1;
+				if (same_ignoring_case(de->d_name, namedirs[i])) sub = 1;
 			}
 			host_scan_logos(c, p, p2, name, folder, sub, total, depth + 1);
 			continue;
@@ -757,7 +762,7 @@ static void host_scan_logos(config *c, pkg *p, const char *dir, const char *name
 		int is_img = 0;
 		int i;
 		for (i = 0; imgexts[i]; i++) {
-			if (str_ieq(ext, imgexts[i])) is_img = 1;
+			if (same_ignoring_case(ext, imgexts[i])) is_img = 1;
 		}
 		if (!is_img) continue;
 		size_t bl = ext - de->d_name;
@@ -765,8 +770,8 @@ static void host_scan_logos(config *c, pkg *p, const char *dir, const char *name
 		char base[512];
 		memcpy(base, de->d_name, bl);
 		base[bl] = '\0';
-		if (in_icon || str_ieq(base, name) || str_ieq(base, folder) ||
-		    str_ieq(base, "logo") || str_ieq(base, "icon")) {
+		if (in_icon || same_ignoring_case(base, name) || same_ignoring_case(base, folder) ||
+		    same_ignoring_case(base, "logo") || same_ignoring_case(base, "icon")) {
 			host_install_icon_file(c, p, p2, total);
 		}
 	}
@@ -778,18 +783,19 @@ static void host_auto_logos(config *c, pkg *p, const char *proj, const char *nam
 	host_scan_logos(c, p, proj, name, folder, 0, total, 0);
 }
 
+// desktop file + icons so the app shows up in the menu like a real program.
 static int host_app_menu(config *c, pkg *p, const char *proj, const char *name,
                          const char *appval, const char *bundlesrc, long long *total) {
 	char val[512];
 	snprintf(val, sizeof val, "%s", appval);
-	while (startswith(val, "./")) memmove(val, val + 2, strlen(val + 2) + 1);
+	while (begins_with(val, "./")) memmove(val, val + 2, strlen(val + 2) + 1);
 	char appfull[4700];
 	if (val[0] == '/') snprintf(appfull, sizeof appfull, "%s", val);
 	else snprintf(appfull, sizeof appfull, "%s/%s", proj, val);
 	char desktop[4700] = "";
-	if (is_file(appfull)) {
+	if (is_a_file(appfull)) {
 		snprintf(desktop, sizeof desktop, "%s", appfull);
-	} else if (is_dir(appfull)) {
+	} else if (is_a_folder(appfull)) {
 		DIR *dp = opendir(appfull);
 		if (!dp) {
 			warn("[app] '%s' not found for host '%s'", appval, name);
@@ -799,7 +805,7 @@ static int host_app_menu(config *c, pkg *p, const char *proj, const char *name,
 		char want[600];
 		snprintf(want, sizeof want, "%s.desktop", name);
 		while ((de = readdir(dp)) != NULL) {
-			if (!endswith(de->d_name, ".desktop")) continue;
+			if (!ends_with(de->d_name, ".desktop")) continue;
 			if (!desktop[0]) snprintf(desktop, sizeof desktop, "%s/%s", appfull, de->d_name);
 			if (strcmp(de->d_name, want) == 0) {
 				snprintf(desktop, sizeof desktop, "%s/%s", appfull, de->d_name);
@@ -840,7 +846,7 @@ static int host_app_menu(config *c, pkg *p, const char *proj, const char *name,
 	}
 	char appsdir[4400];
 	snprintf(appsdir, sizeof appsdir, "%s/usr/share/applications", c->rootdir);
-	mkdir_p(appsdir, 0755);
+	make_dirs_go_brrr(appsdir, 0755);
 	char linkpath[4600];
 	snprintf(linkpath, sizeof linkpath, "%s/%s", appsdir, base);
 	unlink(linkpath);
@@ -848,32 +854,32 @@ static int host_app_menu(config *c, pkg *p, const char *proj, const char *name,
 	snprintf(rel, sizeof rel, "usr/share/applications/%s", base);
 	if (merged) {
 		if (symlink(deskbundle, linkpath) == 0) {
-			if (!strs_has(&p->files, rel)) strs_add(&p->files, rel);
+			if (!meow_list_has(&p->files, rel)) meow_list_add(&p->files, rel);
 			info("Linked %s into the application menu", base);
 		} else {
 			warn("failed to link %s -> %s", linkpath, deskbundle);
 		}
 	} else if (copy_file(desktop, linkpath, 0644) == 0) {
-		if (!strs_has(&p->files, rel)) strs_add(&p->files, rel);
+		if (!meow_list_has(&p->files, rel)) meow_list_add(&p->files, rel);
 		info("Installed %s into the application menu", base);
 	}
-	char *ddata = read_file(desktop, NULL);
+	char *ddata = slurp_file(desktop, NULL);
 	if (!ddata) return 0;
 	char *line = ddata;
 	while (line && *line) {
 		char *nl = strchr(line, '\n');
 		if (nl) *nl = '\0';
-		char *s = trim(line);
-		if (startswith(s, "Icon=")) {
+		char *s = trim_whiskers(line);
+		if (begins_with(s, "Icon=")) {
 			char *iconname = s + 5;
-			trim(iconname);
+			trim_whiskers(iconname);
 			if (*iconname) {
 				if (strchr(iconname, '/') || strstr(iconname, ".png") || strstr(iconname, ".svg")) {
 					char ipath[4700];
 					if (iconname[0] == '/') snprintf(ipath, sizeof ipath, "%s", iconname);
 					else snprintf(ipath, sizeof ipath, "%s/%s", appdir, iconname);
-					while (startswith(ipath, "./")) memmove(ipath, ipath + 2, strlen(ipath + 2) + 1);
-					if (is_file(ipath)) host_install_icon_file(c, p, ipath, total);
+					while (begins_with(ipath, "./")) memmove(ipath, ipath + 2, strlen(ipath + 2) + 1);
+					if (is_a_file(ipath)) host_install_icon_file(c, p, ipath, total);
 					else warn("icon '%s' not found for host '%s'", iconname, name);
 				} else {
 					host_find_icon_name(c, p, appdir, iconname, total, 0);
@@ -887,7 +893,7 @@ static int host_app_menu(config *c, pkg *p, const char *proj, const char *name,
 	return 0;
 }
 
-static void host_uninstall_local(config *c, pkg *p) {
+static void uninstall_local_host(config *c, pkg *p) {
 	int i;
 	for (i = 0; i < p->files.n; i++) {
 		const char *f = p->files.v[i];
@@ -905,50 +911,50 @@ static void host_uninstall_local(config *c, pkg *p) {
 		snprintf(rooted, sizeof rooted, "%s/%s", c->rootdir, f);
 		rmdir(rooted);
 	}
-	db_remove_local(c, p->name, p->version);
+	remove_local_pkg(c, p->name, p->version);
 }
 
-static int host_install_deps(config *c, const char *name, host_recipe *r) {
+static int install_host_deps(config *c, const char *name, host_cookbook *r) {
 
-	strs batch;
+	meow_list batch;
 	memset(&batch, 0, sizeof batch);
 	int i;
 	for (i = 0; i < r->dependencies.n; i++) {
 		const char *dep = r->dependencies.v[i];
 		if (!*dep || *dep == '#') continue;
-		depspec d;
-		if (depspec_parse(dep, &d) != 0) continue;
+		dep_thing d;
+		if (parse_dep_thing(dep, &d) != 0) continue;
 		char *dname = d.name;			if (d.mod && dname) {
 				char *colon = strchr(dname, ':');
 			if (colon) *colon = '\0';
 		}
-		int in_repo = db_find_sync(dname) != NULL;
-		depspec_free(&d);
+		int in_repo = find_sync_pkg(dname) != NULL;
+		free_dep_thing(&d);
 		if (!in_repo) continue;
-		if (db_find_local(dname)) continue;
-		if (!strs_has(&batch, dep)) strs_add(&batch, dep);
+		if (find_local_pkg(dname)) continue;
+		if (!meow_list_has(&batch, dep)) meow_list_add(&batch, dep);
 	}
 	if (batch.n > 0) {
 		int j;
 		for (j = 0; j < batch.n; j++) {
 			info("Installing dependency %s for host %s...", batch.v[j], name);
 		}
-		txn t;
-		txn_init(&t, c);
-		strs notfound;
+		meow_txn t;
+		start_txn_thing(&t, c);
+		meow_list notfound;
 		memset(&notfound, 0, sizeof notfound);
 		int rc = 0;
-		if (txn_build_install(c, (const char **)batch.v, batch.n, &t, &notfound) != 0 || notfound.n > 0) {
+		if (plan_install(c, (const char **)batch.v, batch.n, &t, &notfound) != 0 || notfound.n > 0) {
 			rc = -1;
 		} else {
 			int k;
 			for (j = 0; j < batch.n; j++) {
-				depspec d;
+				dep_thing d;
 				char dname[256];
 				dname[0] = '\0';
-				if (depspec_parse(batch.v[j], &d) == 0 && d.name) {
+				if (parse_dep_thing(batch.v[j], &d) == 0 && d.name) {
 					snprintf(dname, sizeof dname, "%s", d.name);
-					depspec_free(&d);
+					free_dep_thing(&d);
 				}
 				for (k = 0; k < t.nadd; k++) {
 					if (!t.add[k]->is_dep && t.add[k]->name && dname[0] && strcmp(t.add[k]->name, dname) == 0) {
@@ -957,41 +963,41 @@ static int host_install_deps(config *c, const char *name, host_recipe *r) {
 					}
 				}
 			}
-			int saved_ov = g_overwrite;
-			g_overwrite = 1;
-			if (t.nadd == 0 || txn_run(c, &t, 0) != 0) rc = -1;
-			g_overwrite = saved_ov;
+			int saved_ov = g_yolo_mode;
+			g_yolo_mode = 1;
+			if (t.nadd == 0 || send_it(c, &t, 0) != 0) rc = -1;
+			g_yolo_mode = saved_ov;
 		}
-		strs_free(&notfound);
-		txn_free(&t);
-		strs_free(&batch);
+		meow_list_free(&notfound);
+		free_txn_thing(&t);
+		meow_list_free(&batch);
 		if (rc != 0) {
 			error("failed to install host dependencies for %s", name);
 			return -1;
 		}
 	} else {
-		strs_free(&batch);
+		meow_list_free(&batch);
 	}
 
 	for (i = 0; i < r->dependencies.n; i++) {
 		const char *dep = r->dependencies.v[i];
 		if (!*dep || *dep == '#') continue;
-		if (db_find_local(dep)) continue;
+		if (find_local_pkg(dep)) continue;
 		info("Installing dependency %s for host %s...", dep, name);
-		txn t;
-		txn_init(&t, c);
-		strs notfound;
+		meow_txn t;
+		start_txn_thing(&t, c);
+		meow_list notfound;
 		memset(&notfound, 0, sizeof notfound);
 		const char *one = dep;
-		if (txn_build_install(c, &one, 1, &t, &notfound) != 0 || notfound.n > 0) {
-			txn_free(&t);
-			strs_free(&notfound);
+		if (plan_install(c, &one, 1, &t, &notfound) != 0 || notfound.n > 0) {
+			free_txn_thing(&t);
+			meow_list_free(&notfound);
 			error("unable to satisfy host dependency '%s' required by %s", dep, name);
 			return -1;
 		}
-		strs_free(&notfound);
+		meow_list_free(&notfound);
 		if (t.nadd == 0) {
-			txn_free(&t);
+			free_txn_thing(&t);
 			continue;
 		}
 
@@ -1002,66 +1008,67 @@ static int host_install_deps(config *c, const char *name, host_recipe *r) {
 				t.add[k]->reason = 1;
 			}
 		}
-		int saved_ov = g_overwrite;
-		g_overwrite = 1;
-		if (txn_run(c, &t, 0) != 0) {
-			g_overwrite = saved_ov;
+		int saved_ov = g_yolo_mode;
+		g_yolo_mode = 1;
+		if (send_it(c, &t, 0) != 0) {
+			g_yolo_mode = saved_ov;
 			error("failed to install host dependency '%s' for %s", dep, name);
 			return -1;
 		}
-		g_overwrite = saved_ov;
+		g_yolo_mode = saved_ov;
 	}
 	return 0;
 }
 
-static strs g_host_stack;
+static meow_list g_host_stack_meow;
 
-static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
+// clone -> instructions -> staged make/cmake -> bundle or single file -> icons -> db.
+static int do_host_install_inner(config *c, const char *name, host_cookbook *r) {
 	char folder[512];
 	if (r->folder) snprintf(folder, sizeof folder, "%s", r->folder);
 	else folder_from_url(r->repo, folder, sizeof folder);
-	if (!host_name_ok(folder)) {
+	if (!host_name_is_safe(folder)) {
 		error("invalid folder name '%s' in recipe for '%s'", folder, name);
-		host_recipe_free(r);
+		free_host_cookbook(r);
 		return -1;
 	}
 	const char *version = (r->version && *r->version) ? r->version : "1";
 
 	int root = geteuid() == 0;
-	const char *buser = root ? invoking_user_name() : NULL;
+	const char *buser = root ? who_asked_for_this() : NULL;
 	if (root && !buser) {
 		error("cannot run host builds as root; run 'nya host install %s' without sudo/doas", name);
-		host_recipe_free(r);
+		free_host_cookbook(r);
 		return -1;
 	}
 
-	if (r->dependencies.n > 0 && host_install_deps(c, name, r) != 0) {
-		host_recipe_free(r);
+	if (r->dependencies.n > 0 && install_host_deps(c, name, r) != 0) {
+		free_host_cookbook(r);
 		return -1;
 	}
 
 	char build[4096];
-	host_build_dir(buser, build, sizeof build);
-	if (mkdir_p(build, 0755) != 0 && !root) {
+	host_build_dir_thing(buser, build, sizeof build);
+	if (make_dirs_go_brrr(build, 0755) != 0 && !root) {
 
 		snprintf(build, sizeof build, "/tmp/nya-hosts-%ld", (long)geteuid());
-		mkdir_p(build, 0755);
+		make_dirs_go_brrr(build, 0755);
 	}
 	if (root && buser) {
 		struct passwd *pw = getpwnam(buser);
 		if (pw) chown(build, pw->pw_uid, pw->pw_gid);
 	}
 
-	pkg *old = db_find_local(name);
+	pkg *old = find_local_pkg(name);
 	if (old) {
 		info("upgrading %s %s -> %s", name, old->version, version);
-		host_uninstall_local(c, old);
+		uninstall_local_host(c, old);
 	}
 
 	char dir[4300];
 	snprintf(dir, sizeof dir, "%s/%s", build, name);
-	rm_rf(dir);
-	mkdir_p(dir, 0755);
+	yeet_path(dir);
+	make_dirs_go_brrr(dir, 0755);
 	if (root && buser) {
 		struct passwd *pw = getpwnam(buser);
 		if (pw) chown(dir, pw->pw_uid, pw->pw_gid);
@@ -1072,7 +1079,7 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 	                  r->repo, folder, NULL };
 	if (run_argv_as(buser, dir, gitav) != 0) {
 		error("failed to clone %s (is git installed?)", r->repo);
-		host_recipe_free(r);
+		free_host_cookbook(r);
 		return -1;
 	}
 	char proj[4400];
@@ -1080,21 +1087,21 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 
 	if (r->instructions.n > 0) {
 		info("Running instructions for %s...", name);
-		strs cmd;
+		meow_list cmd;
 		memset(&cmd, 0, sizeof cmd);
-		strs_add(&cmd, "set -e");
+		meow_list_add(&cmd, "set -e");
 		char cdline[600];
 		snprintf(cdline, sizeof cdline, "cd '%s'", folder);
-		strs_add(&cmd, cdline);
+		meow_list_add(&cmd, cdline);
 		int i;
 		for (i = 0; i < r->instructions.n; i++) {
 			char *exp = expand_sudobin(r->instructions.v[i], c->sudobin ? c->sudobin : "sudo");
-			strs_add(&cmd, exp);
+			meow_list_add(&cmd, exp);
 			free(exp);
 		}
 		long total = 1;
 		for (i = 0; i < cmd.n; i++) total += strlen(cmd.v[i]) + 1;
-		char *script = xmalloc(total);
+		char *script = gimme_mem(total);
 		script[0] = '\0';
 		for (i = 0; i < cmd.n; i++) {
 			strcat(script, cmd.v[i]);
@@ -1102,28 +1109,28 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 		}
 		int rc = run_sh_as(buser, dir, script, 0);
 		free(script);
-		strs_free(&cmd);
+		meow_list_free(&cmd);
 		if (rc != 0) {
 			error("instructions failed for host '%s' (exit %d)", name, rc);
-			host_recipe_free(r);
+			free_host_cookbook(r);
 			return -1;
 		}
 	}
 
-	pkg *p = pkg_new("local");
-	p->name = xstrdup(name);
-	p->version = xstrdup(version);
-	if (r->desc && *r->desc) p->desc = xstrdup(r->desc);
-	p->url = xstrdup(r->repo);
+	pkg *p = new_meowpkg("local");
+	p->name = dupe_string(name);
+	p->version = dupe_string(version);
+	if (r->desc && *r->desc) p->desc = dupe_string(r->desc);
+	p->url = dupe_string(r->repo);
 	p->reason = 0;
-	p->validation = xstrdup("none");
+	p->validation = dupe_string("none");
 	p->is_local = 1;
 	long long total_size = 0;
 
 	char stage[4400];
 	snprintf(stage, sizeof stage, "%s/%s.stage", dir, name);
-	rm_rf(stage);
-	mkdir_p(stage, 0755);
+	yeet_path(stage);
+	make_dirs_go_brrr(stage, 0755);
 	char bundlesrc[4700] = "";
 
 	int rc2 = -1;
@@ -1136,26 +1143,26 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 		int have_entry = 0;
 		if (r->binary) {
 			snprintf(entry, sizeof entry, "%s", r->binary);
-			while (startswith(entry, "./")) memmove(entry, entry + 2, strlen(entry + 2) + 1);
+			while (begins_with(entry, "./")) memmove(entry, entry + 2, strlen(entry + 2) + 1);
 			have_entry = 1;
 		} else if (host_detect_entry(proj, name, folder, entry, sizeof entry) == 0) {
 			have_entry = 1;
 		}
 		if (!have_entry) {
 			error("no [binary] in recipe and none could be detected for host '%s'", name);
-			pkg_free(p);
-			host_recipe_free(r);
-			rm_rf(stage);
+			free_meowpkg(p);
+			free_host_cookbook(r);
+			yeet_path(stage);
 			return -1;
 		}
 		char epath[4700];
 		snprintf(epath, sizeof epath, "%s/%s", proj, entry);
-		if (is_dir(epath)) {
+		if (is_a_folder(epath)) {
 			char sub[4600] = "";
 			if (host_detect_entry(epath, name, folder, sub, sizeof sub) != 0) {
-				pkg_free(p);
-				host_recipe_free(r);
-				rm_rf(stage);
+				free_meowpkg(p);
+				free_host_cookbook(r);
+				yeet_path(stage);
 				return -1;
 			}
 			char tmp2[4700];
@@ -1166,9 +1173,9 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 		if (stat(epath, &est) != 0 || !S_ISREG(est.st_mode) || !(est.st_mode & 0111)) {
 			error("binary '%s' for host '%s' not found or not executable (did the instructions produce it?)",
 			      entry, name);
-			pkg_free(p);
-			host_recipe_free(r);
-			rm_rf(stage);
+			free_meowpkg(p);
+			free_host_cookbook(r);
+			yeet_path(stage);
 			return -1;
 		}
 		char *slash = strrchr(epath, '/');
@@ -1182,17 +1189,17 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 			info("Installing %s (bundle: %s)...", name, entrydir);
 			if (merge_tree(c, entrydir, c->rootdir, p, relprefix, &total_size) != 0) {
 				error("failed to install bundle for '%s'", name);
-				pkg_free(p);
-				host_recipe_free(r);
-				rm_rf(stage);
+				free_meowpkg(p);
+				free_host_cookbook(r);
+				yeet_path(stage);
 				return -1;
 			}
 			char rp[4600];
 			snprintf(rp, sizeof rp, "%s/", relprefix);
-			strs_add(&p->files, rp);
+			meow_list_add(&p->files, rp);
 			char bindir[4300];
 			snprintf(bindir, sizeof bindir, "%s/usr/bin", c->rootdir);
-			mkdir_p(bindir, 0755);
+			make_dirs_go_brrr(bindir, 0755);
 			char linkpath[4400];
 			snprintf(linkpath, sizeof linkpath, "%s/%s", bindir, name);
 			unlink(linkpath);
@@ -1200,45 +1207,45 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 			snprintf(target, sizeof target, "../lib/nya/%s/%s", name, entrybase);
 			if (symlink(target, linkpath) != 0) {
 				error("failed to create symlink %s", linkpath);
-				pkg_free(p);
-				host_recipe_free(r);
-				rm_rf(stage);
+				free_meowpkg(p);
+				free_host_cookbook(r);
+				yeet_path(stage);
 				return -1;
 			}
 			char lrel[512];
 			snprintf(lrel, sizeof lrel, "usr/bin/%s", name);
-			strs_add(&p->files, lrel);
+			meow_list_add(&p->files, lrel);
 		} else {
 			char bindir[4300];
 			snprintf(bindir, sizeof bindir, "%s/usr/bin", c->rootdir);
-			mkdir_p(bindir, 0755);
+			make_dirs_go_brrr(bindir, 0755);
 			char dst[4400];
 			snprintf(dst, sizeof dst, "%s/%s", bindir, name);
 			info("Installing %s...", name);
 			if (copy_file(epath, dst, est.st_mode & 07777) != 0) {
 				error("failed to install %s", dst);
-				pkg_free(p);
-				host_recipe_free(r);
-				rm_rf(stage);
+				free_meowpkg(p);
+				free_host_cookbook(r);
+				yeet_path(stage);
 				return -1;
 			}
 			char lrel[512];
 			snprintf(lrel, sizeof lrel, "usr/bin/%s", name);
-			strs_add(&p->files, lrel);
+			meow_list_add(&p->files, lrel);
 			total_size += est.st_size;
 		}
 		rc2 = 0;
 	}
-	rm_rf(stage);
+	yeet_path(stage);
 	if (rc2 != 0) {
-		pkg_free(p);
-		host_recipe_free(r);
+		free_meowpkg(p);
+		free_host_cookbook(r);
 		return -1;
 	}
 	if (p->files.n == 0) {
 		error("nothing was installed for host '%s'", name);
-		pkg_free(p);
-		host_recipe_free(r);
+		free_meowpkg(p);
+		free_host_cookbook(r);
 		return -1;
 	}
 	host_auto_logos(c, p, proj, name, folder, &total_size);
@@ -1246,10 +1253,10 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 		host_app_menu(c, p, proj, name, r->app, bundlesrc, &total_size);
 	}
 	p->isize = total_size;
-	if (db_write_local_pkg(c, p) != 0) {
+	if (write_local_pkg(c, p) != 0) {
 		error("failed to register '%s' in the local database", name);
-		pkg_free(p);
-		host_recipe_free(r);
+		free_meowpkg(p);
+		free_host_cookbook(r);
 		return -1;
 	}
 	{
@@ -1263,90 +1270,90 @@ static int host_do_install_inner(config *c, const char *name, host_recipe *r) {
 		}
 	}
 	msg("%s installed (from %s)", name, r->repo);
-	free(g_local);
-	g_local = NULL;
-	g_nlocal = 0;
-	free(g_sync);
-	g_sync = NULL;
-	g_nsync = 0;
-	db_load_all(c);
-	pkg_free(p);
-	host_recipe_free(r);
+	free(g_installed_pkgs);
+	g_installed_pkgs = NULL;
+	g_n_installed = 0;
+	free(g_repo_pkgs);
+	g_repo_pkgs = NULL;
+	g_n_repo_pkgs = 0;
+	load_everything(c);
+	free_meowpkg(p);
+	free_host_cookbook(r);
 	return 0;
 }
 
 
 
-static int host_do_install(config *c, const char *name, host_recipe *r) {
+static int do_host_install(config *c, const char *name, host_cookbook *r) {
 	int i;
-	for (i = 0; i < g_host_stack.n; i++) {
-		if (strcmp(g_host_stack.v[i], name) == 0) {
+	for (i = 0; i < g_host_stack_meow.n; i++) {
+		if (strcmp(g_host_stack_meow.v[i], name) == 0) {
 			error("circular host dependency detected involving '%s'", name);
-			host_recipe_free(r);
+			free_host_cookbook(r);
 			return -1;
 		}
 	}
-	strs_add(&g_host_stack, name);
-	int rc = host_do_install_inner(c, name, r);
-	for (i = g_host_stack.n - 1; i >= 0; i--) {
-		if (strcmp(g_host_stack.v[i], name) == 0) {
-			free(g_host_stack.v[i]);
-			g_host_stack.v[i] = g_host_stack.v[g_host_stack.n - 1];
-			g_host_stack.n--;
+	meow_list_add(&g_host_stack_meow, name);
+	int rc = do_host_install_inner(c, name, r);
+	for (i = g_host_stack_meow.n - 1; i >= 0; i--) {
+		if (strcmp(g_host_stack_meow.v[i], name) == 0) {
+			free(g_host_stack_meow.v[i]);
+			g_host_stack_meow.v[i] = g_host_stack_meow.v[g_host_stack_meow.n - 1];
+			g_host_stack_meow.n--;
 			break;
 		}
 	}
 	return rc;
 }
 
-int host_install(config *c, const char *name) {
-	if (!host_name_ok(name)) {
+int install_host_thing(config *c, const char *name) {
+	if (!host_name_is_safe(name)) {
 		error("invalid host name '%s'", name);
 		return -1;
 	}
-	host_recipe r;
+	host_cookbook r;
 	memset(&r, 0, sizeof r);
-	if (host_fetch_recipe(c, name, &r, 0) != 0) return -1;
+	if (fetch_host_cookbook(c, name, &r, 0) != 0) return -1;
 	if (!r.repo) {
 		error("recipe for host '%s' has no [repo] url", name);
-		host_recipe_free(&r);
+		free_host_cookbook(&r);
 		return -1;
 	}
-	return host_do_install(c, name, &r);
+	return do_host_install(c, name, &r);
 }
 
-int host_try_install(config *c, const char *name) {
-	if (!host_name_ok(name)) return -1;
-	host_recipe r;
+int try_install_host(config *c, const char *name) {
+	if (!host_name_is_safe(name)) return -1;
+	host_cookbook r;
 	memset(&r, 0, sizeof r);
-	if (host_fetch_recipe(c, name, &r, 1) != 0) {
+	if (fetch_host_cookbook(c, name, &r, 1) != 0) {
 		warn("%s: not found in nya-hosts", name);
 		return -1;
 	}
 	if (!r.repo) {
 		warn("%s: not found in nya-hosts", name);
-		host_recipe_free(&r);
+		free_host_cookbook(&r);
 		return -1;
 	}
-	return host_do_install(c, name, &r);
+	return do_host_install(c, name, &r);
 }
 
-int host_update(config *c, const char **names, int n) {
+int update_hosts(config *c, const char **names, int n) {
 	if (!c->hostsrepo || !*c->hostsrepo) return 0;
-	strs hosts;
+	meow_list hosts;
 	memset(&hosts, 0, sizeof hosts);
 	int i;
 	if (n > 0) {
-		for (i = 0; i < n; i++) strs_add(&hosts, names[i]);
+		for (i = 0; i < n; i++) meow_list_add(&hosts, names[i]);
 	} else {
-		for (i = 0; i < g_nlocal; i++) {
-			pkg *l = g_local[i];
+		for (i = 0; i < g_n_installed; i++) {
+			pkg *l = g_installed_pkgs[i];
 			if (!l->name || !l->is_host) continue;
-			strs_add(&hosts, l->name);
+			meow_list_add(&hosts, l->name);
 		}
 	}
 	if (hosts.n == 0) {
-		strs_free(&hosts);
+		meow_list_free(&hosts);
 		return 0;
 	}
 	info("checking for nya-hosts updates for %d host package(s)", hosts.n);
@@ -1354,23 +1361,23 @@ int host_update(config *c, const char **names, int n) {
 	int checked = 0;
 	for (i = 0; i < hosts.n; i++) {
 		const char *name = hosts.v[i];
-		pkg *l = db_find_local(name);
+		pkg *l = find_local_pkg(name);
 		if (!l) continue;
-		host_recipe r;
+		host_cookbook r;
 		memset(&r, 0, sizeof r);
-		if (host_fetch_recipe(c, name, &r, 1) != 0) {
+		if (fetch_host_cookbook(c, name, &r, 1) != 0) {
 			warn("%s: failed to fetch current recipe", name);
 			continue;
 		}
 		if (!r.repo) {
-			host_recipe_free(&r);
+			free_host_cookbook(&r);
 			continue;
 		}
 		checked++;
 		char stored[65] = "";
 		char mpath[4600];
 		snprintf(mpath, sizeof mpath, "%s/local/%s-%s/nya-host", c->dbpath, name, l->version ? l->version : "1");
-		char *s = read_file(mpath, NULL);
+		char *s = slurp_file(mpath, NULL);
 		if (s) {
 			size_t sl = strlen(s);
 			while (sl > 0 && (s[sl - 1] == '\n' || s[sl - 1] == '\r')) s[--sl] = '\0';
@@ -1378,18 +1385,18 @@ int host_update(config *c, const char **names, int n) {
 			free(s);
 		}
 		if (stored[0] && strcmp(stored, r.fp) == 0) {
-			host_recipe_free(&r);
+			free_host_cookbook(&r);
 			continue;
 		}
 		info("upgrading host %s (recipe changed)", name);
-		if (host_do_install(c, name, &r) == 0) updated++;
+		if (do_host_install(c, name, &r) == 0) updated++;
 	}
-	strs_free(&hosts);
+	meow_list_free(&hosts);
 	if (updated == 0 && checked > 0) msg("no host updates available");
 	return 0;
 }
 
-static void host_repo_slug(const char *url, char *out, size_t n) {
+static void host_repo_slug_thing(const char *url, char *out, size_t n) {
 	const char *p = url;
 	if (strncmp(p, "https://", 8) == 0) p += 8;
 	else if (strncmp(p, "http://", 7) == 0) p += 7;
@@ -1404,9 +1411,9 @@ static void host_repo_slug(const char *url, char *out, size_t n) {
 	if (o == 0) snprintf(out, n, "hosts");
 }
 
-static int host_term_match(const char *name, const char *desc, const char *term) {
+static int host_term_matches(const char *name, const char *desc, const char *term) {
 	if (strcasestr(name, term) || (desc && strcasestr(desc, term))) return 1;
-	char *copy = xstrdup(name);
+	char *copy = dupe_string(name);
 	char *save = NULL;
 	int hit = 0;
 	for (char *tok = strtok_r(copy, " -_.", &save); tok; tok = strtok_r(NULL, " -_.", &save)) {
@@ -1419,23 +1426,23 @@ static int host_term_match(const char *name, const char *desc, const char *term)
 	return hit;
 }
 
-static int host_term_match(const char *name, const char *desc, const char *term);
-static int host_search_index(config *c, host_entry *e, int n, const char **terms, int nt) {
+static int host_term_matches(const char *name, const char *desc, const char *term);
+static int search_host_index(config *c, host_index_thing *e, int n, const char **terms, int nt) {
 	int hits = 0;
 	int i;
 	for (i = 0; i < n; i++) {
 		if (!e[i].name || !*e[i].name) continue;
-		if (db_find_sync(e[i].name)) continue;
+		if (find_sync_pkg(e[i].name)) continue;
 		int matched = 1;
 		int j;
 		for (j = 0; j < nt; j++) {
-			if (host_term_match(e[i].name, e[i].desc, terms[j])) continue;
+			if (host_term_matches(e[i].name, e[i].desc, terms[j])) continue;
 			matched = 0;
 			break;
 		}
 		if (!matched) continue;
 		const char *ver = (e[i].version && *e[i].version) ? e[i].version : "1";
-		int installed = db_find_local(e[i].name) != NULL;
+		int installed = find_local_pkg(e[i].name) != NULL;
 		printf("%shosts/%s %s%s%s%s%s\n", col_yellow(), e[i].name, col_reset(), col_bold(), ver, col_reset(),
 		       installed ? " [installed]" : "");
 		if (e[i].desc && *e[i].desc) printf("    %s\n", e[i].desc);
@@ -1444,7 +1451,7 @@ static int host_search_index(config *c, host_entry *e, int n, const char **terms
 	return hits;
 }
 
-static void host_git_url(const char *url, char *out, size_t n) {
+static void github_pages_to_git(const char *url, char *out, size_t n) {
 
 
 
@@ -1476,7 +1483,7 @@ static void host_git_url(const char *url, char *out, size_t n) {
 	snprintf(out, n, "%s", url);
 }
 
-static int host_search_dir(config *c, const char *root, const char **terms, int n) {
+static int search_hosts_in_dir(config *c, const char *root, const char **terms, int n) {
 	(void)c;
 	int hits = 0;
 	DIR *d = opendir(root);
@@ -1488,55 +1495,55 @@ static int host_search_dir(config *c, const char *root, const char **terms, int 
 		snprintf(path, sizeof path, "%s/%s", root, de->d_name);
 		struct stat st;
 		if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-		char *data = read_file(path, NULL);
+		char *data = slurp_file(path, NULL);
 		if (!data) continue;
-		host_recipe r;
+		host_cookbook r;
 		memset(&r, 0, sizeof r);
-		if (host_recipe_parse(data, &r) != 0) {
+		if (parse_host_cookbook(data, &r) != 0) {
 			free(data);
 			continue;
 		}
 		free(data);
 		const char *name = de->d_name;
-		if (db_find_sync(name)) {
-			host_recipe_free(&r);
+		if (find_sync_pkg(name)) {
+			free_host_cookbook(&r);
 			continue;
 		}
 		int matched = 1;
 		int j;
 		for (j = 0; j < n; j++) {
-			if (host_term_match(name, r.desc, terms[j])) continue;
+			if (host_term_matches(name, r.desc, terms[j])) continue;
 			matched = 0;
 			break;
 		}
 		if (!matched) {
-			host_recipe_free(&r);
+			free_host_cookbook(&r);
 			continue;
 		}
 		const char *ver = (r.version && *r.version) ? r.version : "1";
-		int installed = db_find_local(name) != NULL;
+		int installed = find_local_pkg(name) != NULL;
 		printf("%shosts/%s %s%s%s%s%s\n", col_yellow(), name, col_reset(), col_bold(), ver, col_reset(),
 		       installed ? " [installed]" : "");
 		if (r.desc && *r.desc) printf("    %s\n", r.desc);
-		host_recipe_free(&r);
+		free_host_cookbook(&r);
 		hits++;
 	}
 	closedir(d);
 	return hits;
 }
 
-int host_search(config *c, const char **terms, int n) {
+int search_hosts(config *c, const char **terms, int n) {
 	if (n <= 0 || !c->hostsrepo || !*c->hostsrepo) return 0;
 	int hits = 0;
-	host_entry *idx = NULL;
+	host_index_thing *idx = NULL;
 	int nidx = 0;
-	if (host_index_load(c, &idx, &nidx) == 0) {
-		hits = host_search_index(c, idx, nidx, terms, n);
-		host_entries_free(idx, nidx);
-	} else if (is_dir(c->hostsrepo)) {
-		hits = host_search_dir(c, c->hostsrepo, terms, n);
+	if (load_host_index(c, &idx, &nidx) == 0) {
+		hits = search_host_index(c, idx, nidx, terms, n);
+		free_host_entries(idx, nidx);
+	} else if (is_a_folder(c->hostsrepo)) {
+		hits = search_hosts_in_dir(c, c->hostsrepo, terms, n);
 	} else {
-		const char *user = geteuid() == 0 ? invoking_user_name() : NULL;
+		const char *user = geteuid() == 0 ? who_asked_for_this() : NULL;
 		const char *home = NULL;
 		if (user) {
 			struct passwd *pw = getpwnam(user);
@@ -1544,7 +1551,7 @@ int host_search(config *c, const char **terms, int n) {
 		}
 		if (!home) home = getenv("HOME");
 		char slug[256];
-		host_repo_slug(c->hostsrepo, slug, sizeof slug);
+		host_repo_slug_thing(c->hostsrepo, slug, sizeof slug);
 		char cache[4400];
 		if (home && *home) snprintf(cache, sizeof cache, "%s/.cache/nya/hosts-search", home);
 		else snprintf(cache, sizeof cache, "/tmp/nya-hosts-search-%ld", (long)geteuid());
@@ -1552,25 +1559,25 @@ int host_search(config *c, const char **terms, int n) {
 		snprintf(root, sizeof root, "%s/%s", cache, slug);
 		int refresh = 1;
 		struct stat st;
-		if (is_dir(root) && stat(root, &st) == 0 &&
+		if (is_a_folder(root) && stat(root, &st) == 0 &&
 		    (long long)time(NULL) - (long long)st.st_mtime < 3600) {
 			refresh = 0;
 		}
 		if (refresh) {
-			rm_rf(root);
-			if (mkdir_p(cache, 0755) != 0) {
+			yeet_path(root);
+			if (make_dirs_go_brrr(cache, 0755) != 0) {
 				if (user) {
 					snprintf(cache, sizeof cache, "/tmp/nya-hosts-search-%ld", (long)geteuid());
 					snprintf(root, sizeof root, "%s/%s", cache, slug);
 				}
-				if (mkdir_p(cache, 0755) != 0) return 0;
+				if (make_dirs_go_brrr(cache, 0755) != 0) return 0;
 			}
 			if (user) {
 				struct passwd *pw = getpwnam(user);
 				if (pw) chown(cache, pw->pw_uid, pw->pw_gid);
 			}
 					char giturl[4600];
-			host_git_url(c->hostsrepo, giturl, sizeof giturl);
+			github_pages_to_git(c->hostsrepo, giturl, sizeof giturl);
 			char *gitav[] = { (char *)"git", (char *)"clone", (char *)"--depth", (char *)"1",
 			                  (char *)giturl, (char *)root, NULL };
 			if (run_argv_as(user, NULL, gitav) != 0) {
@@ -1578,7 +1585,7 @@ int host_search(config *c, const char **terms, int n) {
 				return 0;
 			}
 		}
-		hits = host_search_dir(c, root, terms, n);
+		hits = search_hosts_in_dir(c, root, terms, n);
 	}
 	if (hits == 0) msg("no hosts found matching the search terms");
 	return hits;

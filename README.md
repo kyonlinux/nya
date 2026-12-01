@@ -1,195 +1,123 @@
 # nya
+the silliest pacman-compatible package manager written from scratch in C :3
 
-a package manager written from scratch in C. nya reads and writes the same
-databases, package format, and cache as pacman, so packages installed with nya
-can be removed or upgraded with pacman and vice versa. it does **not** wrap or
-call pacman — every operation (database parsing, dependency resolution,
-download, extraction, scriptlets, hooks, removal) is implemented natively.
+it does **not** wrap pacman. it reads and writes the same databases, package
+format, and cache, so pacman can still remove/query/upgrade stuff nya installed.
+every operation is native C: database parsing, dependency resolution, downloads,
+extraction, scriptlets, hooks, removal. meow.
 
-## Info
+# compiling
+do these commands in order
 
-the package manager can automatically find packages **IF ENABLED IN THE CONFIG** from flatpak, aur, hosts, and pacman.
-
-the install priority = **pacman** -> **hosts** <-> **aur** -> **flatpak**
-(hosts and aur are swappable: set `aurfirst = true` in `[options]` for
-pacman -> aur -> hosts -> flatpak)
-
-*Note: you can search + install (imperative) nix packages but the whole purpose of nix is being configured from flakes so you can use nya to search for nix packages not to install them*
-
-## Building
-
-dependencies: `libcurl`, `zlib`, `libzstd`, `liblzma` (dev headers) and a C compiler.
-
-```sh
-make            # builds ./nya
-sudo make install   # installs to /usr/local/bin/nya
+```
+$ make # builds ./nya
 ```
 
-## First use
+dependencies: `libcurl`, `zlib`, `libzstd`, `liblzma` (dev headers), a C compiler,
+and `pkg-config`. on arch the dev packages are `curl zlib zstd xz pkgconf`.
 
-on the first run nya generates its config file automatically from
-`/etc/pacman.conf` (repositories, mirrorlists, and options are imported):
+you can do this with doas or sudo, ill add doas here
 
-```sh
-nya search firefox          # generates /etc/nya.conf from pacman.conf on first run
+```
+$ doas make install
 ```
 
-you can re-import the repository layout at any time with:
+it installs to `/usr/local/bin/nya`. if you want a different place, use
+`DESTDIR` or copy the binary yourself. i won't tell anyone.
 
-```sh
-sudo nya --read-paconfig            # read /etc/pacman.conf
-nya --read-paconfig /path/to/pacman.conf
+# first run
+on the first run nya steals the repository layout from `/etc/pacman.conf` and
+writes `/nya/nya.conf`. if there is no pacman.conf it writes a default config
+and warns you.
+
+```
+$ nya search firefox # also generates the config on first use
 ```
 
-the generated config looks like pacman.conf, with nya-specific options
-commented out until you enable them:
+you can re-import the repo/mirror layout any time:
 
-```ini
-[options]
-RootDir = /
-DBPath = /var/lib/pacman/
-CacheDir = /var/cache/pacman/pkg/
-LogFile = /var/log/nya.log
-Architecture = auto
-ParallelDownloads = 5
-Color
-#aur = true
-#nix = true
-#searchaur = true
-#searchnix = true
-#searchflatpak = true
-#sudobin = sudo        # auto-elevation binary (sudo or doas)
-#hostsrepo = https://adachippp.github.io/nya-hosts
-#aurfirst = true       # install fallback: repos -> aur -> hosts -> flatpak
-
-[core]
-Include = /etc/pacman.d/mirrorlist
-
-[extra]
-Include = /etc/pacman.d/mirrorlist
+```
+$ doas nya --read-paconfig --config /nya/nya.conf
+$ nya --read-paconfig /path/to/pacman.conf
 ```
 
 config discovery order: `--config <path>`, `$NYA_CONF`, `./nya.conf`,
-`~/.config/nya/nya.conf`, `/etc/nya.conf`.
+`/nya/nya.conf`. old docs mention other places. they are wrong. code wins.
 
-## Usage
+# usage
+nya speaks pacman and also plain english. both work:
 
-nya accepts pacman-style flags and plain English commands:
-
-```sh
-sudo nya install firefox kitty      # install multiple packages (like -S)
-sudo nya -S firefox kitty
-nya search firefox                  # search repos (like -Ss)
-nya -Ss '^vim-'
-nya info firefox                    # repo info (like -Si)
-nya -Qi firefox                     # installed package info
-sudo nya remove firefox             # remove (like -R)
-sudo nya remove -s firefox          # remove + unneeded deps (like -Rs)
-sudo nya remove -n firefox          # don't save config files
-sudo nya update                     # refresh databases (like -Sy)
-sudo nya upgrade                    # full system upgrade (like -Syu)
-sudo nya -Syu
-nya list                            # installed packages (like -Q)
-nya list --foreign                  # packages not in repos (like -Qm)
-nya files firefox                   # files of an installed package (like -Ql)
-nya check                           # verify installed files (like -Qk)
-nya check --check                   # deeper checksum verification (-Qkk)
-nya owns /usr/bin/firefox           # which package owns a file (like -Qo)
-sudo nya clean                      # remove cached packages (like -Sc)
-sudo nya clean --all                # empty the cache (like -Scc)
-sudo nya -U ./myapp.pkg.tar.zst     # install a package file (like -U)
 ```
-
-every sync operation is available both ways (`-S`, `-Ss`, `-Si`, `-Sy`, `-Su`,
-`-Syu`, `-Sw`, `-Sc`, `-Scc`, `-Q`, `-Qs`, `-Qi`, `-Ql`, `-Qk`, `-Qo`, `-Qm`,
-`-Qd`, `-Qe`, `-Qt`, `-Qu`, `-R`, `-Rs`, `-Rn`, `-Rc`, `-Ru`, `-U`).
+$ doas nya install firefox kitty # install, like -S
+$ doas nya remove firefox        # remove, like -R
+$ doas nya remove -s firefox     # remove + unneeded deps, like -Rs
+$ doas nya remove -n firefox     # don't save config files
+$ nya search firefox             # search repos, like -Ss
+$ nya -Ss '^vim-'
+$ nya info firefox               # repo info, like -Si
+$ nya -Qi firefox                # installed info
+$ nya list                       # installed packages, like -Q
+$ nya list --foreign             # not in any repo, like -Qm
+$ nya files firefox              # files of an installed package, like -Ql
+$ nya check                      # verify installed files, like -Qk
+$ nya check --check              # deeper checksum check, like -Qkk
+$ nya owns /usr/bin/firefox      # who owns this file, like -Qo
+$ doas nya clean                 # remove old cached packages, like -Sc
+$ doas nya clean --all           # empty the cache, like -Scc
+$ doas nya update                # full upgrade: repos + aur + hosts + flatpak
+$ doas nya upgrade               # same thing, different word
+$ doas nya -Syu
+$ doas nya -U ./myapp.pkg.tar.zst
+$ doas nya install https://example.com/myapp.pkg.tar.zst # yes, urls work too
+```
 
 common options: `--noconfirm`, `--needed`, `--asdeps`, `--overwrite`,
 `--root <dir>`, `--dbpath <path>`, `--cachedir <dir>`, `--ignore=pkg`,
 `--ignoregroup=grp`, `--config <path>`, `--color`/`--nocolor`, `--verbose`,
-`--quiet`.
+`--quiet`, `--user`.
 
-root-requiring operations (`install`, `remove`, `update`, ...) automatically
-re-run themselves through `sudobin` (default `sudo`, set `sudobin = doas` in
-`[options]`) when run as a normal user, just like yay.
+root stuff (`install`, `remove`, `update`, ...) re-runs itself through `sudobin`
+when a normal user runs it. default is `sudo`, set `sudobin = doas` in
+`[options]` if you're a doas cat.
 
-## pacman compatibility
+# where packages come from
+by default nya tries repos first, then hosts, then aur, then flatpak (whatever
+is enabled in the config). you can reorder that with `PkgOrder`:
 
-- **local database** (`/var/lib/pacman/local/<name>-<version>/`): writes
-  `desc`, `files`, `mtree`, and `install` in the exact pacman format
-  (`%NAME%`, `%VERSION%`, `%INSTALLDATE%`, `%REASON%`, `%FILES%`, `%BACKUP%`,
-  ...). pacman can remove, query, and check packages installed by nya.
-- **sync databases** (`/var/lib/pacman/sync/<repo>.db`): gzip-compressed tar
-  archives with per-package `desc`/`files`/`depends`/`mtree`, downloaded and
-  parsed natively. `.db` files compressed with zstd or xz are detected too.
-- **package format**: `.pkg.tar.zst` (also `.pkg.tar.xz`/`.gz`/plain tar),
-  including `.PKGINFO`, `.MTREE`, `.INSTALL`, symlinks, hardlinks, and
-  ownership/perms.
-- **shared cache**: by default nya downloads into `/var/cache/pacman/pkg`, so
-  both tools reuse the same downloaded packages.
-- **lifecycle**: dependency resolution (including `provides` and soname deps),
-  conflict/replace handling, `pre_install`/`post_upgrade`/... scriptlets,
-  `.pacnew` on install/upgrade and `.pacsave` on removal, `HoldPkg`,
-  `IgnorePkg`/`IgnoreGroup`, `NoUpgrade`, pre/post transaction hooks from
-  `/usr/share/libalpm/hooks` and `/etc/pacman.d/hooks`, parallel downloads, and
-  SHA-256 verification of downloaded packages.
-- **Locking**: nya takes the same `/var/lib/pacman/db.lck` lock as pacman, so
-  the two never run a transaction at the same time.
-
-## AUR
-
-Enable with `aur = true` in `[options]`, then:
-
-```sh
-nya aur search firefox
-nya aur info yay
-sudo nya aur install yay
-sudo nya install <aur-only-name>   # falls back through hosts then AUR when not in repos
+```
+$ nya --save pkgorder "repos hosts aur flatpak"
+$ nya --save pkgorder "repos aur hosts flatpak" # aur before hosts, if you want
 ```
 
-AUR packages are built with `makepkg` (install `base-devel`) and the resulting
-`.pkg.tar.zst` is installed through nya itself.
+available sources: `repos`, `hosts`, `aur`, `nix`, `flatpak`. `nix` is mostly
+for searching; nix packages are installed by nix itself and are not in the pacman
+database.
 
-## ni(ck)x
+## aur
+enable with `aur = true` in `[options]`.
 
-enable with `nix = true` in `[options]`, then:
-
-```sh
-nya nix search firefox
-nya nix info blender
-nya nix update
+```
+$ nya aur search firefox
+$ nya aur info yay
+$ doas nya aur install yay
+$ doas nya install some-aur-only-name # falls back to hosts then aur
 ```
 
-`nya nix search` evaluates `nix search nixpkgs` (requires the `nix` package
-manager) and prints matches with versions and descriptions. nix packages are
-installed with nix itself; nya provides the search.
+AUR packages are built with `makepkg` (install `base-devel`). nya runs makepkg as
+your user, not as root, because makepkg is a diva and will refuse otherwise. the
+built `.pkg.tar.zst` is installed through nya itself.
 
-## flatpak
+## nyas hosts (nya-hosts)
+source recipes from a git repo. default is
+`https://adachippp.github.io/nya-hosts`, change it with `hostsrepo = <url-or-dir>`.
 
-```sh
-nya -fp search vlc
-nya -fp install org.videolan.VLC
-nya -fp remove org.videolan.VLC
-nya -fp list
-nya -fp update
+```
+$ doas nya host install mocktail # clone, build, install
+$ doas nya host remove mocktail
+$ nya host update
 ```
 
-these shell out to the `flatpak` CLI (requires flatpak installed). `nya
-install` and `nya remove` also fall back to flatpak for app IDs that aren't in
-any repo, host, or the AUR, and `nya update` runs `flatpak update` at the end.
-
-## nya-hosts
-
-hosts are build-from-source recipes hosted in a git repo (default
-`https://adachippp.github.io/nya-hosts`, change it with
-`hostsrepo = <url-or-dir>` in `[options]`):
-
-```sh
-sudo nya host install mocktail      # fetch recipe, clone, build, install
-sudo nya host remove mocktail       # remove everything it installed
-```
-
-a recipe file is named after the package and looks like:
+a recipe looks like this:
 
 ```ini
 [repo]
@@ -214,62 +142,115 @@ Play Roblox on Linux
 ./packaging
 ```
 
-- `[repo]` is required; everything else is optional.
-- nya clones into `~/.cache/nya/hosts-build/<name>/`, runs `[instructions]`, and
-  picks the best install strategy automatically:
-  - **project install rules**: if the project has `make install` or a CMake build
-    dir, nya stages it with `DESTDIR` and merges the result (like a PKGBUILD);
-  - **bundle**: if the binary sits next to shared libraries or helpers, the
-    whole folder goes to `/usr/lib/nya/<name>/` with a symlink in `/usr/bin`;
-  - **single file**: plain binaries are copied straight to `/usr/bin`;
-  - with no `[binary]`, the executable is auto-detected in common build dirs.
-- the app's **logo** is installed into `/usr/share/icons/hicolor/` automatically
-  (files named `logo.*`/`icon.*` or after the app, or images inside
-  `icons/`/`logo/`/`branding/` folders).
-- `[app]` links the app's `.desktop` file into `/usr/share/applications/` and
-  installs its icons, so it shows up in the application menu.
-- hosts packages are tracked in the local database, so `nya remove <name>` (or
-  `pacman -R`) cleans them up completely, and re-installing prints an upgrade.
+`[repo]` is required. nya clones into `~/.cache/nya/hosts-build/<name>/`, runs
+`[instructions]`, and picks an install strategy: project `make install`/CMake
+staging, a bundle in `/usr/lib/nya/<name>/` with a symlink in `/usr/bin`, or a
+single file in `/usr/bin`. no `[binary]`? it tries to detect one. logos and
+`[app]` desktop files get installed too, because pretty apps matter.
 
-`nya install <name>` also falls back to nya-hosts (after repos, before AUR)
-when a package isn't found anywhere else.
+## nix
+enable with `nix = true`.
 
-## Tests
-
-```sh
-make test
+```
+$ nya nix search firefox
+$ nya nix info blender
+$ nya nix update
 ```
 
-The test suite builds a fake repository and packages, then exercises
-refresh/search/info/install/remove/upgrade/`-U`, dependency resolution,
-scriptlets, `.pacnew`/`.pacsave` behavior, database format compatibility,
-`--read-paconfig`, and first-use config generation against a `file://` mirror
-— no network or root required.
+nya asks `nix search nixpkgs --json` and prints the matches. installing nix
+packages is nix's job; nya is just the search gremlin.
 
-## 6.0 additions
+## flatpak
+```
+$ nya -fp search vlc
+$ nya -fp install org.videolan.VLC
+$ nya -fp remove org.videolan.VLC
+$ nya -fp list
+$ nya -fp update
+```
 
-- **Install from URL**  
-  `nya install <url>` and `nya -U <url>` download the package into the cache
-  (with redirects) before installing, like `pacman -U`.
+these shell out to the `flatpak` CLI. `nya install` and `nya remove` also fall
+back to flatpak for app IDs that aren't in any repo/host/AUR, and `nya update`
+runs `flatpak update` at the end.
 
-- **Declarative configuration** (like Nix, but simpler syntax)  
-  Config lives under `/nya`: `/nya/config.nya` lists packages:
-  ```nya
-  packages:
-    - hello
-    - kitty
-  ```
-  - `nya apply` installs missing packages and converges the system.
-  - `nya rebuild` also writes declared configuration files as read-only.
-  - Services are managed via `/nya/services/user.nya` and
-    `/nya/services/system.nya` (one unit per line); `nya apply` enables them.
-  - Per-program configs can be placed in `/nya/decconfig/*.nya`, `/nya/decconfig/system/*`,
-    or `/nya/decconfig/user/*` using `target`, `content << ... <<`, and `mode`.
-- **Config location**  
-  Only `/nya/nya.conf` is used now, not `/etc/nya.conf` or `$XDG...nya.conf`.
-- **Makeconf (`nya --makeconf`) / NOT RECOMMENDED**  
-  Seeds `/nya` from the current system. Review `/nya/config.nya` and other files
-  before rebuilding; **this may change the system configuration**.
-- **Flags**  
-  - `--prune` with `nya rebuild` removes unlisted packages.  
-  - `--clean` forces clean AUR snapshot rebuilds instead of reusing cached packages.
+# pacman compatibility
+- **local db**: `/var/lib/pacman/local/<name>-<version>/` with `desc`, `files`,
+  `mtree`, `install` in the exact pacman format (`%NAME%`, `%VERSION%`,
+  `%INSTALLDATE%`, `%REASON%`, `%FILES%`, `%BACKUP%`, ...). pacman can remove,
+  query, and check packages installed by nya.
+- **sync db**: `/var/lib/pacman/sync/<repo>.db`, gzip/zstd/xz tar archives,
+  parsed natively.
+- **package format**: `.pkg.tar.zst`, `.pkg.tar.xz`, `.pkg.tar.gz`, plain tar.
+  handles `.PKGINFO`, `.MTREE`, `.INSTALL`, symlinks, hardlinks, permissions.
+- **cache**: downloads into `/var/cache/pacman/pkg` by default, so pacman and
+  nya share the same package files.
+- **lifecycle**: provides/soname deps, conflicts/replaces, scriptlets,
+  `.pacnew`/`.pacsave`, `HoldPkg`, `IgnorePkg`/`IgnoreGroup`, `NoUpgrade`,
+  pre/post transaction hooks, parallel downloads, SHA-256 verification.
+- **locking**: same `/var/lib/pacman/db.lck` as pacman. only one gremlin at a
+  time.
+
+# declarative mode
+nya can also be configured like a tiny nix, but with less pain and more meow.
+the config lives at `/nya/config.nya`:
+
+```nya
+packages:
+  - hello
+  - kitty
+```
+
+then:
+
+```
+$ doas nya apply
+$ doas nya rebuild
+```
+
+`apply` installs missing packages. `rebuild` does the same and is meant for
+rebuilding declared configs (the config-writing part is still a little lazy, so
+treat it like apply for now :3). `--prune` removes unlisted packages.
+
+services live in `/nya/services/user.nya` and `/nya/services/system.nya`, one
+unit per line. `nya apply` enables them. per-program configs live in
+`/nya/decconfig/*.nya`, `/nya/decconfig/system/*`, or `/nya/decconfig/user/*`:
+
+```nya
+target /etc/example.conf
+content <<
+example content
+<<
+mode 0644
+```
+
+`nya --makeconf` seeds `/nya` from the current system. **not recommended**:
+review `/nya/config.nya` before rebuilding, because it can change your system
+configuration. `--clean` forces fresh AUR snapshot builds instead of reusing
+cached packages.
+
+other world-saving commands:
+
+```
+$ doas nya --readpkg          # save installed packages to /nya/world
+$ doas nya --remove-unneeded  # remove stuff not in /nya/world
+```
+
+# tests
+```
+$ make test
+```
+
+builds fake packages and a fake repo, then exercises refresh/search/info/install/
+remove/upgrade/`-U`, deps, scriptlets, `.pacnew`/`.pacsave`, db format,
+`--read-paconfig`, hosts, flatpak fallback, hooks, versioned deps, and the world
+files. no network or root required. if it fails, the cat is sad.
+
+# notes
+- the source is full of `//` comments now. yes, even the weird parts. mrrp.
+- `--needed` and some other flags are parsed but not fully implemented. don't
+  trust a flag just because it exists. check the code.
+- `aurfirst` is legacy and currently does nothing. use `PkgOrder`.
+- if you find a bug, fix it and add a test. that's the whole culture.
+
+hire me cloudflare PLEASE. i can write C, package managers, and cat memes.
+what more do you want. 🥺

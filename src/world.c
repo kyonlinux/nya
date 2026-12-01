@@ -1,3 +1,6 @@
+// world.c — /nya/world remembers what you asked for, so --remove-unneeded
+// knows what to yeet and what to keep. the cat's memory.
+
 #include "nya.h"
 
 #define WORLD_DIR "/nya/world"
@@ -11,10 +14,10 @@ static const char *world_dir_for(config *c) {
 	return buf;
 }
 
-int do_read_pkg(config *c) {
+int save_world_stuff(config *c) {
 	const char *world_dir = world_dir_for(c);
 
-	mkdir_p(world_dir, 0755);
+	make_dirs_go_brrr(world_dir, 0755);
 
 	char path[4096];
 	snprintf(path, sizeof path, "%s/packages", world_dir);
@@ -25,15 +28,15 @@ int do_read_pkg(config *c) {
 	}
 
 	int i;
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *p = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *p = g_installed_pkgs[i];
 		if (!p->name) continue;
 		fprintf(f, "%s", p->name);
 		if (p->reason == 1) fprintf(f, " (dep)");
 		fprintf(f, "\n");
 	}
 	fclose(f);
-	msg("saved %d installed packages to %s/packages", g_nlocal, world_dir);
+	msg("saved %d installed packages to %s/packages", g_n_installed, world_dir);
 
 	snprintf(path, sizeof path, "%s/depends", world_dir);
 	f = fopen(path, "w");
@@ -42,8 +45,8 @@ int do_read_pkg(config *c) {
 		return 1;
 	}
 
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *p = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *p = g_installed_pkgs[i];
 		if (!p->name) continue;
 		int j;
 		for (j = 0; j < p->depends.n; j++) {
@@ -79,14 +82,14 @@ static int is_in_world(config *c, const char *name) {
 	return found;
 }
 
-static strs *load_world_deps(config *c) {
+static meow_list *load_world_dep_things(config *c) {
 	const char *wd = world_dir_for(c);
 	char path[4096];
 	snprintf(path, sizeof path, "%s/depends", wd);
 	FILE *f = fopen(path, "r");
 	if (!f) return NULL;
 
-	strs *deps = xcalloc(1, sizeof *deps);
+	meow_list *deps = gimme_zeroed_mem(1, sizeof *deps);
 	char line[4096];
 	while (fgets(line, sizeof line, f)) {
 		char *nl = strchr(line, '\n');
@@ -96,8 +99,8 @@ static strs *load_world_deps(config *c) {
 			*colon = '\0';
 			char *depname = colon + 1;
 			while (*depname == ' ') depname++;
-			if (*depname && !strs_has(deps, depname)) {
-				strs_add(deps, depname);
+			if (*depname && !meow_list_has(deps, depname)) {
+				meow_list_add(deps, depname);
 			}
 		}
 	}
@@ -105,10 +108,11 @@ static strs *load_world_deps(config *c) {
 	return deps;
 }
 
-void save_world_additions(config *c, txn *t) {
+// remember what got installed so --remove-unneeded doesn't yeet something you wanted.
+void world_add_things(config *c, meow_txn *t) {
 	if (!t || t->nadd == 0) return;
 	const char *wd = world_dir_for(c);
-	mkdir_p(wd, 0755);
+	make_dirs_go_brrr(wd, 0755);
 
 	char path[4096];
 	snprintf(path, sizeof path, "%s/packages", wd);
@@ -133,7 +137,8 @@ void save_world_additions(config *c, txn *t) {
 	fclose(depf);
 }
 
-void save_world_removals(config *c, txn *t) {
+// rewrite world files after removal. NOTE: the depends rewrite is a little cursed (fix me).
+void world_remove_things(config *c, meow_txn *t) {
 	if (!t || t->nrm == 0) return;
 	const char *wd = world_dir_for(c);
 	char path[4096];
@@ -199,25 +204,26 @@ void save_world_removals(config *c, txn *t) {
 	}
 }
 
-int do_remove_unneeded(config *c) {
+// find packages nobody asked for and nothing needs. then ask before yeeting.
+int yeet_unneeded_stuff(config *c) {
 	const char *world_dir = world_dir_for(c);
-	if (!is_dir(world_dir)) {
+	if (!is_a_folder(world_dir)) {
 		error("world directory %s does not exist - run 'nya --readpkg' first", world_dir);
 		return 1;
 	}
 
-	strs *world_deps = load_world_deps(c);
+	meow_list *world_deps = load_world_dep_things(c);
 	if (!world_deps) {
 		warn("could not load world dependencies");
 	}
 
-	txn t;
-	txn_init(&t, c);
+	meow_txn t;
+	start_txn_thing(&t, c);
 
 	int i;
 	int count = 0;
-	for (i = 0; i < g_nlocal; i++) {
-		pkg *p = g_local[i];
+	for (i = 0; i < g_n_installed; i++) {
+		pkg *p = g_installed_pkgs[i];
 		if (!p->name) continue;
 		if (p->is_host) continue;
 
@@ -227,28 +233,28 @@ int do_remove_unneeded(config *c) {
 		if (world_deps) {
 			int j;
 			for (j = 0; j < world_deps->n; j++) {
-				depspec ds;
-				if (depspec_parse(world_deps->v[j], &ds) == 0) {
-					if (pkg_matches_dep(p, &ds)) {
+				dep_thing ds;
+				if (parse_dep_thing(world_deps->v[j], &ds) == 0) {
+					if (meowpkg_matches_dep(p, &ds)) {
 						needed = 1;
 					}
-					depspec_free(&ds);
+					free_dep_thing(&ds);
 					if (needed) break;
 				}
 			}
 		}
 
-		if (!needed && !required_by_any(c, &t, p)) {
-			txn_add_rm(&t, p);
+		if (!needed && !anyone_need_this(c, &t, p)) {
+			txn_rm_thing(&t, p);
 			count++;
 		}
 	}
 
-	if (world_deps) strs_free(world_deps);
+	if (world_deps) meow_list_free(world_deps);
 
 	if (count == 0) {
 		msg("no unneeded packages found");
-		txn_free(&t);
+		free_txn_thing(&t);
 		return 0;
 	}
 
@@ -259,12 +265,12 @@ int do_remove_unneeded(config *c) {
 		printf("\n");
 	}
 
-	if (!yesno("remove these unneeded packages? ")) {
+	if (!ask_yes_no("remove these unneeded packages? ")) {
 		msg("operation cancelled >.<");
-		txn_free(&t);
+		free_txn_thing(&t);
 		return 1;
 	}
 
 	t.unneeded = 1;
-	return txn_run(c, &t, 2);
+	return send_it(c, &t, 2);
 }

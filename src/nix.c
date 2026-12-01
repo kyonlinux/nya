@@ -1,16 +1,19 @@
+// nix.c — we do not reimplement nix. we ask nix nicely and parse its json.
+// nix installs itself; we just point and cheer.
+
 #include "nya.h"
 
-static int nix_available(void) {
+static int nix_is_here(void) {
 	return access("/usr/bin/nix", X_OK) == 0 || access("/bin/nix", X_OK) == 0 ||
 	       access("/usr/local/bin/nix", X_OK) == 0;
 }
 
-static int nix_enabled(config *c) {
+static int nix_is_on(config *c) {
 	if (!c->nix) {
 		error("nix support is disabled (set 'nix = true' in %s)", c->path);
 		return 0;
 	}
-	if (!nix_available()) {
+	if (!nix_is_here()) {
 		error("the 'nix' package manager is not installed (install it with 'nya install nix')");
 		return 0;
 	}
@@ -68,11 +71,12 @@ static int print_nix_results(const char *json_data, int want_all) {
 	return count;
 }
 
-int nix_search(config *c, const char *term) {
-	if (!nix_enabled(c)) return -1;
+// we do not reimplement nix. we ask nix nicely and parse its json.
+int search_nix(config *c, const char *term) {
+	if (!nix_is_on(c)) return -1;
 	char *argv[] = {"nix", "--extra-experimental-features", "nix-command flakes", "search", "nixpkgs", (char *)term, "--json", NULL};
 	char *out = NULL;
-	if (run_capture(argv, &out) != 0) {
+	if (run_and_grab(argv, &out) != 0) {
 		free(out);
 		if (strstr(out, "big-lock") || strstr(out, "Permission denied")) {
 			error("nix search failed - nix daemon not running or nix not initialized");
@@ -93,11 +97,11 @@ int nix_search(config *c, const char *term) {
 	return 0;
 }
 
-int nix_info(config *c, const char *name) {
-	if (!nix_enabled(c)) return -1;
+int nix_info_thing(config *c, const char *name) {
+	if (!nix_is_on(c)) return -1;
 	char *argv[] = {"nix", "--extra-experimental-features", "nix-command flakes", "search", "nixpkgs", (char *)name, "--json", NULL};
 	char *out = NULL;
-	if (run_capture(argv, &out) != 0) {
+	if (run_and_grab(argv, &out) != 0) {
 		free(out);
 		if (strstr(out, "big-lock") || strstr(out, "Permission denied")) {
 			error("nix search failed - nix daemon not running or nix not initialized");
@@ -121,11 +125,11 @@ int nix_info(config *c, const char *name) {
 	return 0;
 }
 
-int nix_search_any(config *c, const char **terms, int n) {
+int search_nix_any(config *c, const char **terms, int n) {
 	(void)c;
-	if (!nix_available()) return 0;
+	if (!nix_is_here()) return 0;
 	int argc = n + 6;  
-	char **argv = xcalloc(argc, sizeof *argv);
+	char **argv = gimme_zeroed_mem(argc, sizeof *argv);
 	argv[0] = "nix";
 	argv[1] = "--extra-experimental-features";
 	argv[2] = "nix-command flakes";
@@ -136,7 +140,7 @@ int nix_search_any(config *c, const char **terms, int n) {
 	argv[n + 5] = "--json";
 	argv[n + 6] = NULL;
 	char *out = NULL;
-	if (run_capture_quiet(argv, &out) != 0) {
+	if (run_and_grab_quiet(argv, &out) != 0) {
 		free(argv);
 		free(out);
 		return 0;
@@ -147,22 +151,23 @@ int nix_search_any(config *c, const char **terms, int n) {
 	return count < 0 ? 0 : count;
 }
 
-int nix_update(config *c) {
-	if (!nix_enabled(c)) return -1;
+int update_nix(config *c) {
+	if (!nix_is_on(c)) return -1;
 	info("Updating nixpkgs channel...");
 	char *argv[] = {"nix-channel", "--update", NULL};
-	int rc = run_cmd(argv);
+	int rc = run_thing(argv);
 	if (rc != 0) {
 		warn("nix-channel --update failed (nix search evaluates the latest nixpkgs from the flake registry regardless)");
 	}
 	return rc;
 }
 
-int nix_install(config *c, const char *name) {
-	if (!nix_enabled(c)) return -1;
+// nix installs itself. we just point and cheer.
+int install_nix(config *c, const char *name) {
+	if (!nix_is_on(c)) return -1;
 	info("installing %s via nix...", name);
 	char *argv[] = {"nix", "profile", "install", (char *)name, NULL};
-	int rc = run_cmd(argv);
+	int rc = run_thing(argv);
 	if (rc != 0) {
 		error("nix install failed for %s", name);
 		return -1;

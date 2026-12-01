@@ -1,3 +1,6 @@
+// nya.h — the sacred scroll of declarations. every .c file reads this and nods.
+// if you rename something here, rename it everywhere or the linker will scream at you.
+
 #ifndef NYA_H
 #define NYA_H
 
@@ -23,93 +26,95 @@
 
 #define NYA_VERSION "6.0.4"
 
+// meow_list is a growable array of strings. the cat's toy box.
 typedef struct {
 	char **v;
 	int n;
 	int cap;
-} strs;
+} meow_list;
 
-void strs_add(strs *s, const char *x);
-void strs_add_own(strs *s, char *x);
-void strs_free(strs *s);
-int strs_has(const strs *s, const char *x);
-void strs_split_ws(const char *line, strs *out);
+void meow_list_add(meow_list *s, const char *x);
+void meow_list_add_own(meow_list *s, char *x);
+void meow_list_free(meow_list *s);
+int meow_list_has(const meow_list *s, const char *x);
+void meow_list_split_ws(const char *line, meow_list *out);
 
-typedef struct hnode {
+typedef struct meow_map_node {
 	char *k;
 	void *v;
-	struct hnode *next;
-} hnode;
+	struct meow_map_node *next;
+} meow_map_node;
 
+// meow_map is a chained hash table. string key -> void *value. no questions.
 typedef struct {
-	hnode **buckets;
+	meow_map_node **buckets;
 	int n;
-} hmap;
+} meow_map;
 
-hmap *hmap_new(int n);
-void hmap_put(hmap *m, const char *k, void *v);
-void *hmap_get(hmap *m, const char *k);
-int hmap_has(hmap *m, const char *k);
-void hmap_del(hmap *m, const char *k);
-void hmap_free(hmap *m);
+meow_map *new_meow_map(int n);
+void meow_map_put(meow_map *m, const char *k, void *v);
+void *meow_map_get(meow_map *m, const char *k);
+int meow_map_has(meow_map *m, const char *k);
+void meow_map_del(meow_map *m, const char *k);
+void meow_map_free(meow_map *m);
 
 typedef struct {
 	uint32_t s[8];
 	uint64_t len;
 	uint8_t buf[64];
 	size_t blen;
-} sha256_t;
+} hashy_ctx;
 
-void sha256_init(sha256_t *c);
-void sha256_update(sha256_t *c, const void *d, size_t n);
-void sha256_final(sha256_t *c, char out[65]);
-void sha256_buf(const void *d, size_t n, char out[65]);
-int sha256_file(const char *path, char out[65]);
+void hashy_start(hashy_ctx *c);
+void hashy_feed(hashy_ctx *c, const void *d, size_t n);
+void hashy_finish(hashy_ctx *c, char out[65]);
+void hashy_buffer(const void *d, size_t n, char out[65]);
+int hashy_file(const char *path, char out[65]);
 
-char *xstrdup(const char *s);
-char *xstrndup(const char *s, size_t n);
-void *xmalloc(size_t n);
-void *xcalloc(size_t n, size_t m);
-void *xrealloc(void *p, size_t n);
-char *trim(char *s);
-char *str_lower(char *s);
-int str_ieq(const char *a, const char *b);
-int startswith(const char *s, const char *p);
-int endswith(const char *s, const char *p);
-char *path_join(const char *a, const char *b);
-int mkdir_p(const char *path, mode_t mode);
-char *read_file(const char *path, long *len);
-int make_temp_near(const char *dest, char *tmpl, size_t n);
-int write_file(const char *path, const char *data, long len, mode_t mode);
-int is_dir(const char *p);
-int is_file(const char *p);
-int file_mtime(const char *p, time_t *out);
-void fmt_size(long long bytes, char *out, size_t n);
-char *now_iso8601(void);
-void rm_rf(const char *path);
-int run_cmd(char *const argv[]);
-int run_capture(char *const argv[], char **out);
-int run_capture_quiet(char *const argv[], char **out);
-const char *invoking_user_name(void);
+char *dupe_string(const char *s);
+char *dupe_string_n(const char *s, size_t n);
+void *gimme_mem(size_t n);
+void *gimme_zeroed_mem(size_t n, size_t m);
+void *grow_mem(void *p, size_t n);
+char *trim_whiskers(char *s);
+char *lowercase_meow(char *s);
+int same_ignoring_case(const char *a, const char *b);
+int begins_with(const char *s, const char *p);
+int ends_with(const char *s, const char *p);
+char *glue_paths(const char *a, const char *b);
+int make_dirs_go_brrr(const char *path, mode_t mode);
+char *slurp_file(const char *path, long *len);
+int temp_file_next_to(const char *dest, char *tmpl, size_t n);
+int spit_file(const char *path, const char *data, long len, mode_t mode);
+int is_a_folder(const char *p);
+int is_a_file(const char *p);
+int file_timestamp(const char *p, time_t *out);
+void pretty_bytes(long long bytes, char *out, size_t n);
+char *now_string(void);
+void yeet_path(const char *path);
+int run_thing(char *const argv[]);
+int run_and_grab(char *const argv[], char **out);
+int run_and_grab_quiet(char *const argv[], char **out);
+const char *who_asked_for_this(void);
 
-extern int g_noconfirm;
-extern int g_overwrite;
-extern int g_clean;
-extern int g_rebuild;
-extern int g_prune;
-extern int g_color;
-extern int g_verbose;
-extern int g_user_mode;
-extern char *g_user_prefix;
-void log_alpm(const char *fmt, ...);
-void set_logfile(const char *path);
+extern int g_no_questions;
+extern int g_yolo_mode;
+extern int g_no_cache;
+extern int g_rebuild_unused;
+extern int g_prune_orphans;
+extern int g_pretty_colors;
+extern int g_yapping;
+extern int g_tiny_user_mode;
+extern char *g_user_home;
+void log_thing(const char *fmt, ...);
+void set_log_thing(const char *path);
 void info(const char *fmt, ...);
 void warn(const char *fmt, ...);
 void error(const char *fmt, ...);
 void msg(const char *fmt, ...);
-int yesno(const char *fmt, ...);
-void bar_draw(const char *label, long long done, long long total);
-void bar_done(void);
+int ask_yes_no(const char *fmt, ...);
+void draw_progress_bar(const char *label, long long done, long long total);
+void finish_progress_bar(void);
 const char *col_bold(void);
 const char *col_red(void);
 const char *col_green(void);
@@ -118,17 +123,17 @@ const char *col_cyan(void);
 const char *col_magenta(void);
 const char *col_reset(void);
 
-typedef struct rd {
-	long (*read)(struct rd *r, void *buf, size_t n);
+typedef struct meow_reader {
+	long (*read)(struct meow_reader *r, void *buf, size_t n);
 	void *ctx;
-} rd;
+} meow_reader;
 
-long rd_read(rd *r, void *buf, size_t n);
-rd *rd_open_file(const char *path);
-rd *rd_open_compressed(const char *path);
-rd *rd_open_mem(const void *data, size_t len);
-void rd_close(rd *r);
-char *rd_read_all(rd *r, long *len);
+long reader_read(meow_reader *r, void *buf, size_t n);
+meow_reader *open_file_reader(const char *path);
+meow_reader *open_any_reader(const char *path);
+meow_reader *open_memory_reader(const void *data, size_t len);
+void close_reader(meow_reader *r);
+char *reader_read_all(meow_reader *r, long *len);
 
 typedef struct {
 	char name[4096];
@@ -139,10 +144,10 @@ typedef struct {
 	long long gid;
 	long long mtime;
 	int type;
-} tar_entry;
+} tar_thing;
 
 typedef struct {
-	rd *r;
+	meow_reader *r;
 	char longname[4096];
 	char longlink[4096];
 	char pax_path[4096];
@@ -151,19 +156,20 @@ typedef struct {
 	long long last_size;
 	int need_pad;
 	int eof;
-} tar_it;
+} tar_walker;
 
-void tar_init(tar_it *t, rd *r);
-int tar_next(tar_it *t, tar_entry *e);
-long tar_read(tar_it *t, void *buf, size_t n);
-void tar_skip(tar_it *t);
+void tar_init(tar_walker *t, meow_reader *r);
+int tar_next(tar_walker *t, tar_thing *e);
+long tar_read(tar_walker *t, void *buf, size_t n);
+void tar_skip(tar_walker *t);
 int tar_safe_path(const char *name, char *out, size_t n);
 
 typedef struct repo {
 	char *name;
-	strs servers;
+	meow_list servers;
 } repo;
 
+// config is the big bag of settings. if it has a path or a toggle, it's probably here.
 typedef struct config {
 	char *path;
 	char *rootdir;
@@ -175,12 +181,12 @@ typedef struct config {
 	char *aurbase;
 	char *sudobin;
 	char *hostsrepo;
-	strs cachedirs;
-	strs holdpkg;
-	strs ignorepkg;
-	strs ignoregrp;
-	strs siglevel;
-	strs noupgrade;
+	meow_list cachedirs;
+	meow_list holdpkg;
+	meow_list ignorepkg;
+	meow_list ignoregrp;
+	meow_list siglevel;
+	meow_list noupgrade;
 	int parallel;
 	long refreshage;
 	int color;
@@ -193,7 +199,7 @@ typedef struct config {
 	int searchflatpak;
 	int searchhost;
 	int aurfirst;
-	strs pkgorder;
+	meow_list pkgorder;
 	repo **repos;
 	int nrepos;
 } config;
@@ -205,19 +211,20 @@ typedef struct config {
 #define J_ARR 4
 #define J_OBJ 5
 
-config *config_alloc(void);
+config *new_config_thing(void);
 void repo_free(repo *r);
-config *config_load(const char *path, int *generated);
-void config_free(config *c);
-int config_resolve_arch(config *c);
-int config_read_pacman(config *c, const char *pacpath);
-int config_write(const char *path, config *c, int from_pac);
-config *config_discover(void);
-const char *cfg_rooted(const config *c, const char *path);
-repo *config_find_repo(config *c, const char *name);
-int config_save_kv(const char *path, const char *key, const char *val);
-const char *config_default_path(void);
+config *load_config_thing(const char *path, int *generated);
+void free_config_thing(config *c);
+int figure_out_arch(config *c);
+int steal_pacman_config(config *c, const char *pacpath);
+int dump_config_thing(const char *path, config *c, int from_pac);
+config *find_config_thing(void);
+const char *rooted_path(const config *c, const char *path);
+repo *find_repo(config *c, const char *name);
+int save_config_thing(const char *path, const char *key, const char *val);
+const char *default_config_path(void);
 
+// pkg is the everything-struct: sync, local, AUR, hosts, and file installs all use it.
 typedef struct pkg {
 	char *repo;
 	char *name;
@@ -243,16 +250,16 @@ typedef struct pkg {
 	char mtree_path[4096];
 	char *install_data;
 	long install_len;
-	strs provides;
-	strs depends;
-	strs optdepends;
-	strs conflicts;
-	strs replaces;
-	strs groups;
-	strs licenses;
-	strs backup;
-	strs owners;
-	strs files;
+	meow_list provides;
+	meow_list depends;
+	meow_list optdepends;
+	meow_list conflicts;
+	meow_list replaces;
+	meow_list groups;
+	meow_list licenses;
+	meow_list backup;
+	meow_list owners;
+	meow_list files;
 	int reason;
 	int is_local;
 	int is_host;
@@ -267,58 +274,58 @@ typedef struct pkg {
 	int nowners;
 } pkg;
 
-pkg *pkg_new(const char *repo);
-void pkg_free(pkg *p);
-int vercmp(const char *a, const char *b);
+pkg *new_meowpkg(const char *repo);
+void free_meowpkg(pkg *p);
+int version_fight(const char *a, const char *b);
 
-typedef struct depspec {
+typedef struct dep_thing {
 	char *name;
 	char *mod;
 	char *ver;
-} depspec;
+} dep_thing;
 
-int depspec_parse(const char *s, depspec *d);
-void depspec_free(depspec *d);
-int depspec_matches(const depspec *dep, const char *pkgname, const char *pkgver);
-int pkg_matches_dep(pkg *p, const depspec *dep);
+int parse_dep_thing(const char *s, dep_thing *d);
+void free_dep_thing(dep_thing *d);
+int dep_thing_matches(const dep_thing *dep, const char *pkgname, const char *pkgver);
+int meowpkg_matches_dep(pkg *p, const dep_thing *dep);
 
-extern pkg **g_sync;
-extern int g_nsync;
-extern pkg **g_local;
-extern int g_nlocal;
-extern hmap *g_owner;
+extern pkg **g_repo_pkgs;
+extern int g_n_repo_pkgs;
+extern pkg **g_installed_pkgs;
+extern int g_n_installed;
+extern meow_map *g_file_owner;
 
-int db_load_all(config *c);
-int db_load_sync_all(config *c);
-int db_load_all_light(config *c);
-int db_load_sync_light(config *c, const char *dbfile, const char *reponame);
-int db_load_sync(config *c, const char *dbfile, const char *reponame);
-int db_load_local(config *c);
-int db_load_local_light(config *c);
-int db_load_local_pkg_files(config *c, pkg *p);
-int pkg_load_mtree(pkg *p);
-void pkg_unload_mtree(pkg *p);
-void db_local_owners_sub(const char *relpath, const char *pkgname);
-void db_prov_key(const char *prov, char *out, size_t n);
-strs *db_local_providers(const char *name);
-strs *db_sync_providers(const char *name);
-pkg *db_find_sync(const char *name);
-pkg *db_find_sync_exact(const char *repo, const char *name);
-pkg *db_find_local(const char *name);
-void db_build_owner_map(void);
-const char *db_owner(const char *relpath);
-int db_file_has_other_owner(const char *relpath, const char *pkgname);
-void db_owner_map_free(void);
-int db_write_local_pkg(config *c, pkg *p);
-void db_remove_local(config *c, const char *name, const char *version);
-int db_check_corruption(config *c);
-int db_entry_path(config *c, pkg *p, char *out, size_t n);
-hmap *mtree_sha_map(const char *data, long len);
+int load_everything(config *c);
+int load_all_sync_dbs(config *c);
+int load_everything_light(config *c);
+int load_sync_db_light(config *c, const char *dbfile, const char *reponame);
+int load_sync_db(config *c, const char *dbfile, const char *reponame);
+int load_local_db(config *c);
+int load_local_db_light(config *c);
+int load_local_pkg_files(config *c, pkg *p);
+int load_mtree_thing(pkg *p);
+void unload_mtree_thing(pkg *p);
+void remove_local_owner(const char *relpath, const char *pkgname);
+void prov_key(const char *prov, char *out, size_t n);
+meow_list *local_providers(const char *name);
+meow_list *sync_providers(const char *name);
+pkg *find_sync_pkg(const char *name);
+pkg *find_sync_pkg_exact(const char *repo, const char *name);
+pkg *find_local_pkg(const char *name);
+void build_owner_map(void);
+const char *owner_of_file(const char *relpath);
+int file_has_other_owner(const char *relpath, const char *pkgname);
+void free_owner_map(void);
+int write_local_pkg(config *c, pkg *p);
+void remove_local_pkg(config *c, const char *name, const char *version);
+int check_db_corruption(config *c);
+int local_pkg_path(config *c, pkg *p, char *out, size_t n);
+meow_map *hashy_mtree_map(const char *data, long len);
 
-int pkg_read_pkginfo(const char *data, long len, pkg *p);
-int pkg_scan_archive(config *c, const char *path, pkg *p);
+int read_pkginfo_thing(const char *data, long len, pkg *p);
+int sniff_pkg_archive(config *c, const char *path, pkg *p);
 
-typedef struct dl {
+typedef struct download_job {
 	char **urls;
 	int nurls;
 	const char *dest;
@@ -326,20 +333,21 @@ typedef struct dl {
 	long datalen;
 	char err[256];
 	int ok;
-} dl;
+} download_job;
 
-int dl_url(config *c, const char *url, char **data, long *len);
-int dl_url_quick(config *c, const char *url, char **data, long *len, long tmo);
-int dl_url_file(config *c, const char *url, const char *dest);
-int dl_parallel(config *c, dl *jobs, int n);
-int dl_mirror(config *c, repo *r, const char *rel, const char *dest);
-int download_pkg(config *c, pkg *p, char *outpath, size_t outlen);
-int download_url(config *c, const char *url, const char *dest);
+int download_memory(config *c, const char *url, char **data, long *len);
+int download_memory_quick(config *c, const char *url, char **data, long *len, long tmo);
+int download_to_file(config *c, const char *url, const char *dest);
+int download_many(config *c, download_job *jobs, int n);
+int download_from_mirror(config *c, repo *r, const char *rel, const char *dest);
+int download_meowpkg(config *c, pkg *p, char *outpath, size_t outlen);
+int download_url_thing(config *c, const char *url, const char *dest);
 int download_url_quiet(config *c, const char *url, const char *dest);
-int cache_find(config *c, const char *filename, char *out, size_t n);
-int pkg_verify_file(config *c, pkg *p, const char *path);
+int find_in_cache(config *c, const char *filename, char *out, size_t n);
+int verify_pkg_file(config *c, pkg *p, const char *path);
 
-typedef struct txn {
+// meow_txn is "what we intend to change". add/rm arrays plus fast lookup maps.
+typedef struct meow_txn {
 	config *c;
 	pkg **add;
 	int nadd;
@@ -349,69 +357,69 @@ typedef struct txn {
 	int recursive;
 	int cascade;
 	int unneeded;
-	hmap *add_name;
-	hmap *add_prov;
-	hmap *rm_name;
-	hmap *rm_prov;
-} txn;
+	meow_map *add_name;
+	meow_map *add_prov;
+	meow_map *rm_name;
+	meow_map *rm_prov;
+} meow_txn;
 
-void txn_init(txn *t, config *c);
-void txn_free(txn *t);
-void txn_add_add(txn *t, pkg *p);
-void txn_add_rm(txn *t, pkg *p);
-int txn_build_install(config *c, const char **targets, int ntargets, txn *t, strs *notfound);
-int txn_build_remove(config *c, const char **targets, int ntargets, int recursive, int nosave, int cascade, int unneeded, txn *t, strs *notfound);
-int required_by_any(config *c, txn *t, pkg *target);
-int txn_build_upgrade(config *c, txn *t);
-int txn_prepare(config *c, txn *t);
-int txn_file_conflicts(config *c, txn *t);
-int txn_download(config *c, txn *t);
-int txn_run(config *c, txn *t, int mode);
-int txn_commit(config *c, txn *t);
-int install_pkgfile(config *c, const char *path);
-int txn_print_summary(config *c, txn *t, int mode);
-int txn_scan_archives(config *c, txn *t);
-int txn_has_systemd_units(txn *t);
-void daemon_reload(void);
-void driver_post_install(config *c, txn *t);
+void start_txn_thing(meow_txn *t, config *c);
+void free_txn_thing(meow_txn *t);
+void txn_add_thing(meow_txn *t, pkg *p);
+void txn_rm_thing(meow_txn *t, pkg *p);
+int plan_install(config *c, const char **targets, int ntargets, meow_txn *t, meow_list *notfound);
+int plan_remove(config *c, const char **targets, int ntargets, int recursive, int nosave, int cascade, int unneeded, meow_txn *t, meow_list *notfound);
+int anyone_need_this(config *c, meow_txn *t, pkg *target);
+int plan_upgrade(config *c, meow_txn *t);
+int prepare_txn_thing(config *c, meow_txn *t);
+int check_file_conflicts(config *c, meow_txn *t);
+int download_txn_things(config *c, meow_txn *t);
+int send_it(config *c, meow_txn *t, int mode);
+int commit_the_chaos(config *c, meow_txn *t);
+int install_one_file(config *c, const char *path);
+int print_txn_summary(config *c, meow_txn *t, int mode);
+int scan_txn_archives(config *c, meow_txn *t);
+int has_systemd_junk(meow_txn *t);
+void reload_daemons(void);
+void poke_drivers(config *c, meow_txn *t);
 
-int refresh_dbs(config *c, int force);
-int do_search(config *c, const char **terms, int n, int local);
-int do_info(config *c, const char **targets, int n, int local, int verbose);
-int do_list(config *c, int foreign, int deps, int explicit, int orphans, int upgradable);
-int do_files(config *c, const char **targets, int n);
-int do_check(config *c, const char **targets, int n, int deep);
-int do_owns(config *c, const char *path);
-int do_clean(config *c, int all);
-int do_read_pkg(config *c);
-int do_remove_unneeded(config *c);
-int do_declarative(config *c);
-int do_makeconf(config *c);
-void save_world_additions(config *c, txn *t);
-void save_world_removals(config *c, txn *t);
+int refresh_the_databases(config *c, int force);
+int search_stuff(config *c, const char **terms, int n, int local);
+int info_stuff(config *c, const char **targets, int n, int local, int verbose);
+int list_stuff(config *c, int foreign, int deps, int explicit, int orphans, int upgradable);
+int files_stuff(config *c, const char **targets, int n);
+int check_stuff(config *c, const char **targets, int n, int deep);
+int owns_stuff(config *c, const char *path);
+int clean_stuff(config *c, int all);
+int save_world_stuff(config *c);
+int yeet_unneeded_stuff(config *c);
+int apply_declarative_stuff(config *c);
+int make_conf_stuff(config *c);
+void world_add_things(config *c, meow_txn *t);
+void world_remove_things(config *c, meow_txn *t);
 
-int aur_search(config *c, const char *term, int quiet);
-int aur_search_multi(config *c, const char **terms, int n);
-int aur_search_any(config *c, const char **terms, int n);
-int aur_info(config *c, const char *name);
-int aur_build_install(config *c, const char *name, txn *t);
-int aur_resolve_and_build(config *c, const char *name);
-int aur_pkg_exists(config *c, const char *name);
-int fp_available(void);
-int aur_update(config *c, txn *t);
-int aur_malware_check(config *c, const char *name);
-int nix_search(config *c, const char *term);
-int nix_info(config *c, const char *name);
-int nix_update(config *c);
-int nix_search_any(config *c, const char **terms, int n);
-int nix_install(config *c, const char *name);
-int fp_run(int argc, char **argv);
-int fp_search(config *c, const char **terms, int n);
-int fp_update(config *c);
-int host_install(config *c, const char *name);
-int host_try_install(config *c, const char *name);
-int host_search(config *c, const char **terms, int n);
-int host_update(config *c, const char **names, int n);
+int search_aur(config *c, const char *term, int quiet);
+int search_aur_multi(config *c, const char **terms, int n);
+int search_aur_any(config *c, const char **terms, int n);
+int aur_info_thing(config *c, const char *name);
+int build_install_aur(config *c, const char *name, meow_txn *t);
+int resolve_and_build_aur(config *c, const char *name);
+int aur_has_pkg(config *c, const char *name);
+int flatpak_is_here(void);
+int update_aur_stuff(config *c, meow_txn *t);
+int is_aur_malware(config *c, const char *name);
+int search_nix(config *c, const char *term);
+int nix_info_thing(config *c, const char *name);
+int update_nix(config *c);
+int search_nix_any(config *c, const char **terms, int n);
+int install_nix(config *c, const char *name);
+int run_flatpak(int argc, char **argv);
+int search_flatpak(config *c, const char **terms, int n);
+int update_flatpak(config *c);
+int install_host_thing(config *c, const char *name);
+int try_install_host(config *c, const char *name);
+int search_hosts(config *c, const char **terms, int n);
+int update_hosts(config *c, const char **names, int n);
 
 typedef struct json {
 	int type;
@@ -427,6 +435,6 @@ void json_free(json *j);
 json *json_get(json *obj, const char *key);
 const char *json_str(json *j);
 
-int cli_main(int argc, char **argv);
+int nya_main(int argc, char **argv);
 
 #endif
