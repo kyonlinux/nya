@@ -54,9 +54,14 @@ static void show_help(void) {
 	printf("root elevation: set 'sudobin = sudo' or 'sudobin = doas' in [options] (default: sudo)\n");
 	printf("  nya --save <key> <value>      save a config option (sudobin, aur, searchaur, etc.)\n");
 	printf("  nya --read-paconfig [file]    import repositories from pacman.conf\n");
-	printf("  nya apply                     declarative apply (/nya/config.nya -> install/remove)\n");
-	printf("  nya rebuild                   rebuild system from declarative config (configs read-only)\n");
-	printf("  nya --makeconf                seed /nya config from current system (NOT RECOMMENDED)\n");
+#ifdef NYA_DECLARATIVE
+	printf("  nya apply                     declarative apply (/nya/config.lua -> install/remove)\n");
+	printf("  nya rebuild                   rebuild system from declarative config\n");
+	printf("  nya --makeconf / --makeconfig  seed /nya config from current system (NOT RECOMMENDED)\n");
+	printf("  nya --migrate-configs         copy known /etc + xdg configs into /nya/decconfig/migrated\n");
+#else
+	printf("  (this build is imperative-only; rebuild with VARIANT=dec for declarative stuff)\n");
+#endif
 	printf("\npacman-compatible flags:\n");
 	printf("  -S -Ss -Si -Sy -Su -Syu -Sw -Sc -Scc\n");
 	printf("  -Q -Qs -Qi -Ql -Qk -Qo -Qm -Qd -Qe -Qt -Qu\n");
@@ -146,8 +151,12 @@ static int parse_long_thing(meow_cli *cl, const char *arg, int *i, int argc, cha
 		cl->op = 'D';
 		return 0;
 	}
-	if (strcmp(arg, "--makeconf") == 0) {
+	if (strcmp(arg, "--makeconf") == 0 || strcmp(arg, "--makeconfig") == 0) {
 		cl->op = 'M';
+		return 0;
+	}
+	if (strcmp(arg, "--migrate-configs") == 0) {
+		cl->op = 'G';
 		return 0;
 	}
 	if (strcmp(arg, "--prune") == 0) {
@@ -422,8 +431,12 @@ static int english_command(meow_cli *cl, const char *w) {
 		cl->op = 'D';
 		return 0;
 	}
-	if (strcmp(w, "makeconf") == 0) {
+	if (strcmp(w, "makeconf") == 0 || strcmp(w, "makeconfig") == 0) {
 		cl->op = 'M';
+		return 0;
+	}
+	if (strcmp(w, "migrate-configs") == 0 || strcmp(w, "migrate-config") == 0) {
+		cl->op = 'G';
 		return 0;
 	}
 	if (strcmp(w, "rebuild") == 0) {
@@ -858,7 +871,9 @@ int nya_main(int argc, char **argv) {
 		else if (cl.op == 'S') need_root = cl.y || cl.u || cl.cclean > 0 || (cl.targets.n > 0 && !cl.s && cl.i == 0);
 		else if (cl.op == 'a' && cl.word && strcmp(cl.word, "install") == 0) need_root = 1;
 		else if (cl.op == 'H' && cl.word && strcmp(cl.word, "install") == 0) need_root = 1;
-		else if (cl.op == 'D' || cl.op == 'M' || cl.op == 'B') need_root = 1;
+#ifdef NYA_DECLARATIVE
+		else if (cl.op == 'D' || cl.op == 'M' || cl.op == 'B' || cl.op == 'G') need_root = 1;
+#endif
 		else if (cl.op == 'W') need_root = 1;  
 		else if (cl.op == 'X') need_root = 1;  
 		if (need_root) {
@@ -1040,16 +1055,23 @@ int nya_main(int argc, char **argv) {
 			}
 			if (rc == 0) update_hosts(c, NULL, 0);
 			if (rc == 0) update_flatpak(c);
+#ifdef NYA_DECLARATIVE
 			if (rc == 0 && c->declarative) {
-				char dcfg[4096];
-				if (c->rootdir && strcmp(c->rootdir, "/") == 0) snprintf(dcfg, sizeof dcfg, "%s", "/nya/config.nya");
-				else snprintf(dcfg, sizeof dcfg, "%s/nya/config.nya", c->rootdir ? c->rootdir : "/");
-				if (is_a_file(dcfg)) {
+				char dcfg[4096], old_dcfg[4096];
+				if (c->rootdir && strcmp(c->rootdir, "/") == 0) {
+					snprintf(dcfg, sizeof dcfg, "%s", "/nya/config.lua");
+					snprintf(old_dcfg, sizeof old_dcfg, "%s", "/nya/config.nya");
+				} else {
+					snprintf(dcfg, sizeof dcfg, "%s/nya/config.lua", c->rootdir ? c->rootdir : "/");
+					snprintf(old_dcfg, sizeof old_dcfg, "%s/nya/config.nya", c->rootdir ? c->rootdir : "/");
+				}
+				if (is_a_file(dcfg) || is_a_file(old_dcfg)) {
 					msg("applying declarative configuration...");
 					int drc = apply_declarative_stuff(c);
 					if (drc != 0) rc = drc;
 				}
 			}
+#endif
 			break;
 		}
 		if (cl.targets.n == 0) {
@@ -1177,15 +1199,39 @@ int nya_main(int argc, char **argv) {
 		break;
 	}
 	case 'D': {
+#ifdef NYA_DECLARATIVE
 		rc = apply_declarative_stuff(c);
+#else
+		error("this nya was built imperative-only (no declarative support)");
+		rc = 1;
+#endif
 		break;
 	}
 	case 'M': {
+#ifdef NYA_DECLARATIVE
 		rc = make_conf_stuff(c);
+#else
+		error("this nya was built imperative-only (no --makeconfig support)");
+		rc = 1;
+#endif
 		break;
 	}
 	case 'B': {
+#ifdef NYA_DECLARATIVE
 		rc = apply_declarative_stuff(c);
+#else
+		error("this nya was built imperative-only (no declarative rebuild)");
+		rc = 1;
+#endif
+		break;
+	}
+	case 'G': {
+#ifdef NYA_DECLARATIVE
+		rc = migrate_configs_stuff(c);
+#else
+		error("this nya was built imperative-only (no config migration)");
+		rc = 1;
+#endif
 		break;
 	}
 	case 'n': {

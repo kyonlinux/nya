@@ -2,6 +2,7 @@
 // [options] are global, [repo] sections are mirrors, Include is recursion. meow.
 
 #include "nya.h"
+#include <pwd.h>
 
 #define hmm 3600 // one hour, in cat units
 
@@ -343,6 +344,82 @@ config *load_config_thing(const char *path, int *generated) {
 	return c;
 }
 
+static int config_try_dir(const char *base, char *out, size_t n) {
+	if (!base || !*base) return 0;
+	snprintf(out, n, "%s/nya/nya.conf", base);
+	return is_a_file(out);
+}
+
+static int config_find_legacy(char *out, size_t n) {
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	const char *home = getenv("HOME");
+	const char *xdg_one = getenv("XDG_CONFIG_DIR");
+	const char *xdg_dirs = getenv("XDG_CONFIG_DIRS");
+	const char *user = who_asked_for_this();
+	struct passwd *pw = user ? getpwnam(user) : NULL;
+	const char *user_home = (pw && pw->pw_dir && *pw->pw_dir) ? pw->pw_dir : NULL;
+
+	if (xdg && *xdg && config_try_dir(xdg, out, n)) return 1;
+	if (home && *home) {
+		char cfg[4096];
+		snprintf(cfg, sizeof cfg, "%s/.config", home);
+		if (config_try_dir(cfg, out, n)) return 1;
+	}
+	if (xdg_one && *xdg_one && config_try_dir(xdg_one, out, n)) return 1;
+	if (xdg_dirs && *xdg_dirs) {
+		char *copy = dupe_string(xdg_dirs);
+		char *save = NULL;
+		char *dir;
+		for (dir = strtok_r(copy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
+			if (config_try_dir(dir, out, n)) {
+				free(copy);
+				return 1;
+			}
+		}
+		free(copy);
+	}
+	if (user_home) {
+		char cfg[4096];
+		snprintf(cfg, sizeof cfg, "%s/.config", user_home);
+		if (config_try_dir(cfg, out, n)) return 1;
+	}
+	if (is_a_file("/etc/xdg/nya/nya.conf")) {
+		snprintf(out, n, "%s", "/etc/xdg/nya/nya.conf");
+		return 1;
+	}
+	if (is_a_file("/etc/nya/nya.conf")) {
+		snprintf(out, n, "%s", "/etc/nya/nya.conf");
+		return 1;
+	}
+	if (is_a_file("/etc/nya.conf")) {
+		snprintf(out, n, "%s", "/etc/nya.conf");
+		return 1;
+	}
+	return 0;
+}
+
+static int config_migrate_legacy(void) {
+	if (is_a_file("/nya/nya.conf")) return 0;
+	char legacy[4096];
+	if (!config_find_legacy(legacy, sizeof legacy)) return 0;
+	if (geteuid() != 0) return -1;
+	make_dirs_go_brrr("/nya", 0755);
+	long len = 0;
+	char *data = slurp_file(legacy, &len);
+	if (!data) {
+		warn("could not read legacy config %s", legacy);
+		return -1;
+	}
+	if (spit_file("/nya/nya.conf", data, len, 0644) != 0) {
+		free(data);
+		warn("could not migrate legacy config %s", legacy);
+		return -1;
+	}
+	free(data);
+	info("migrated legacy config %s -> /nya/nya.conf", legacy);
+	return 1;
+}
+
 config *find_config_thing(void) {
 	const char *env = getenv("NYA_CONF");
 	if (env && *env) {
@@ -350,6 +427,15 @@ config *find_config_thing(void) {
 	}
 	if (is_a_file("./nya.conf")) {
 		return load_config_thing("./nya.conf", NULL);
+	}
+	if (!is_a_file("/nya/nya.conf")) {
+		int migrated = config_migrate_legacy();
+		if (migrated > 0) return load_config_thing("/nya/nya.conf", NULL);
+		char legacy[4096];
+		if (config_find_legacy(legacy, sizeof legacy)) {
+			info("using legacy config %s (run as root to migrate)", legacy);
+			return load_config_thing(legacy, NULL);
+		}
 	}
 	return load_config_thing("/nya/nya.conf", NULL);
 }

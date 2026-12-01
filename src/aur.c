@@ -31,7 +31,10 @@ static int aur_is_on(config *c) {
 	return 1;
 }
 
-#define MALWARE_URL "https://raw.githubusercontent.com/DeSynkro/aur-scan/main/aur_pkg_list.txt"
+// arch's compromised AUR package list. the /download URL gives plain markdown,
+// not the HTML page. if you use the normal page URL the parser eats HTML and cries :3
+#define MALWARE_URL "https://md.archlinux.org/s/SxbqukK6IA/download"
+#define MALWARE_INFO_URL "https://md.archlinux.org/s/SxbqukK6IA"
 
 static meow_map *g_malware_list = NULL;
 static int g_malware_state = 0;
@@ -45,7 +48,8 @@ static void malware_load_url(config *c, const char *url, meow_map *m) {
 		char *nl = strchr(line, '\n');
 		if (nl) *nl = '\0';
 		trim_whiskers(line);
-		if (*line) meow_map_put(m, line, (void *)1);
+		// the markdown list is wrapped in ``` fences; those are not package names.
+		if (*line && !begins_with(line, "```")) meow_map_put(m, line, (void *)1);
 		if (!nl) break;
 		line = nl + 1;
 	}
@@ -683,7 +687,7 @@ int resolve_and_build_aur(config *c, const char *name) {
 static int build_install_aur_version(config *c, const char *name, const char *known_ver, meow_txn *t) {
 	if (!aur_is_on(c)) return -1;
 	if (is_aur_malware(c, name)) {
-		error("refusing to install '%s': listed as AUR malware (https://github.com/DeSynkro/aur-scan)", name);
+		error("refusing to install '%s': listed as a compromised AUR package (" MALWARE_INFO_URL ")", name);
 		return -1;
 	}
 	char want_ver[512] = "";
@@ -946,7 +950,7 @@ int update_aur_stuff(config *c, meow_txn *t) {
 				}
 			}
 			if (is_aur_malware(c, n)) {
-				warn("%s: skipping upgrade: listed as AUR malware (https://github.com/DeSynkro/aur-scan)", n);
+				warn("%s: skipping upgrade: listed as a compromised AUR package (" MALWARE_INFO_URL ")", n);
 				continue;
 			}
 			printf("%saur/%s%s %s%s%s -> %s%s%s\n", col_magenta(), n, col_reset(),

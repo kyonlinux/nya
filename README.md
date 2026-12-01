@@ -7,14 +7,25 @@ every operation is native C: database parsing, dependency resolution, downloads,
 extraction, scriptlets, hooks, removal. meow.
 
 # compiling
-do these commands in order
+nya now has two flavors: **imperative** (normal package manager) and
+**declarative** (lua configs, /nya/decconfig, system migration). the normal build
+does not include the declarative bloat.
 
 ```
-$ make # builds ./nya
+$ make        # imperative build
+$ make dec    # declarative build
 ```
 
-dependencies: `libcurl`, `zlib`, `libzstd`, `liblzma` (dev headers), a C compiler,
-and `pkg-config`. on arch the dev packages are `curl zlib zstd xz pkgconf`.
+you can also pass `VARIANT=` directly:
+
+```
+$ make VARIANT=dec
+$ make VARIANT=imp
+```
+
+dependencies: `libcurl`, `zlib`, `libzstd`, `liblzma`, a C compiler, and
+`pkg-config`. `lua` is only needed for the declarative build. on arch:
+`curl zlib zstd xz pkgconf lua`.
 
 you can do this with doas or sudo, ill add doas here
 
@@ -22,8 +33,16 @@ you can do this with doas or sudo, ill add doas here
 $ doas make install
 ```
 
+`make install` asks whether you want the [i]mperative or [d]eclarative build
+(default is imperative if you just press enter). `makepkg` asks too when it has
+a terminal; set `NYA_VARIANT=imp` or `NYA_VARIANT=dec` for noninteractive builds.
+
 it installs to `/usr/local/bin/nya`. if you want a different place, use
 `DESTDIR` or copy the binary yourself. i won't tell anyone.
+
+source layout: `src/*.c` is shared core, `src/imp/` is the imperative command
+layer, and `src/dec/` is the declarative/lua/migration layer. the imperative build
+never compiles `src/dec/` and doesn't link lua. :3
 
 # first run
 on the first run nya steals the repository layout from `/etc/pacman.conf` and
@@ -42,7 +61,19 @@ $ nya --read-paconfig /path/to/pacman.conf
 ```
 
 config discovery order: `--config <path>`, `$NYA_CONF`, `./nya.conf`,
-`/nya/nya.conf`. old docs mention other places. they are wrong. code wins.
+`/nya/nya.conf`. if `/nya/nya.conf` is missing, nya also sniffs the old spots:
+
+- `$XDG_CONFIG_HOME/nya/nya.conf`
+- `~/.config/nya/nya.conf`
+- `$XDG_CONFIG_DIR/nya/nya.conf`
+- each dir in `$XDG_CONFIG_DIRS` + `/nya/nya.conf`
+- `/etc/xdg/nya/nya.conf`
+- `/etc/nya/nya.conf`
+- `/etc/nya.conf`
+
+if it finds one, root nyas migrate it to `/nya/nya.conf`; a normal user just
+reads it as a legacy fallback until you run a root command (or `doas nya config`)
+so the migration can happen. meow.
 
 # usage
 nya speaks pacman and also plain english. both work:
@@ -106,6 +137,10 @@ $ doas nya install some-aur-only-name # falls back to hosts then aur
 AUR packages are built with `makepkg` (install `base-devel`). nya runs makepkg as
 your user, not as root, because makepkg is a diva and will refuse otherwise. the
 built `.pkg.tar.zst` is installed through nya itself.
+
+nya checks the Arch compromised AUR package list before building/searching:
+`https://md.archlinux.org/s/SxbqukK6IA`. if your package is on it, nya refuses to
+install it and yells at you. meow.
 
 ## nyas hosts (nya-hosts)
 source recipes from a git repo. default is
@@ -191,13 +226,16 @@ runs `flatpak update` at the end.
   time.
 
 # declarative mode
-nya can also be configured like a tiny nix, but with less pain and more meow.
-the config lives at `/nya/config.nya`:
+nya can also be configured like a tiny nix, but with less pain, more meow, and
+actual lua. the config lives at `/nya/config.lua`:
 
-```nya
-packages:
-  - hello
-  - kitty
+```lua
+return {
+    packages = {
+        "hello",
+        "kitty",
+    },
+}
 ```
 
 then:
@@ -211,20 +249,57 @@ $ doas nya rebuild
 rebuilding declared configs (the config-writing part is still a little lazy, so
 treat it like apply for now :3). `--prune` removes unlisted packages.
 
-services live in `/nya/services/user.nya` and `/nya/services/system.nya`, one
-unit per line. `nya apply` enables them. per-program configs live in
-`/nya/decconfig/*.nya`, `/nya/decconfig/system/*`, or `/nya/decconfig/user/*`:
+services live in `/nya/services/user.lua` and `/nya/services/system.lua`:
 
-```nya
-target /etc/example.conf
-content <<
-example content
-<<
-mode 0644
+```lua
+return {
+    "docker.service",
+    "sshd.service",
+}
 ```
 
-`nya --makeconf` seeds `/nya` from the current system. **not recommended**:
-review `/nya/config.nya` before rebuilding, because it can change your system
+`nya apply` enables them. per-program configs live in
+`/nya/decconfig/*.lua`, `/nya/decconfig/system/*.lua`, or
+`/nya/decconfig/user/*.lua`:
+
+```lua
+return {
+    target = "/etc/example.conf",
+    content = [[
+example content
+]],
+    mode = "0644",
+}
+```
+
+you can also return a list of those tables if you want one file to write several
+configs. `mode` is an octal string; if you use a number it is treated as raw mode
+bits. `uid` and `gid` are optional and preserve ownership for migrated user
+configs. old `.nya` declarative files are still read as a fallback, but new stuff
+should be `.lua`.
+
+`nya --makeconfig` also does a **safe curated migration** of known system/user
+configs into `/nya/decconfig/migrated/`. you can run just the migration without
+touching the package list:
+
+```
+$ doas nya --migrate-configs
+```
+
+it scans `/etc` for things like
+`doas.conf`, `sudo.conf`, pacman/mirrorlist, systemd, NetworkManager, pipewire,
+X11, modprobe/sysctl, sshd, nginx, docker, fonts, and it scans the **known**
+hyprland/niri/sway/i3/waybar/mako/dunst/rofi/fuzzel/kitty/alacritty/foot/
+starship/gtk/qt/fish/nvim/git/systemd-user configs. it skips symlinks, binaries,
+files over 512 KiB, and preserves the original mode + uid/gid. it does **not**
+scan random cache/credential/browser folders.
+
+**review `/nya/decconfig/migrated/` before running `nya rebuild`** — those lua
+files can rewrite `/etc/doas.conf`, `/etc/fstab`, sshd config, and your desktop
+configs. declarative nya is a chainsaw with a bow on top :3
+
+`nya --makeconf` (or `--makeconfig`) seeds `/nya` from the current system. **not recommended**:
+review `/nya/config.lua` before rebuilding, because it can change your system
 configuration. `--clean` forces fresh AUR snapshot builds instead of reusing
 cached packages.
 
@@ -242,14 +317,16 @@ $ make test
 
 builds fake packages and a fake repo, then exercises refresh/search/info/install/
 remove/upgrade/`-U`, deps, scriptlets, `.pacnew`/`.pacsave`, db format,
-`--read-paconfig`, hosts, flatpak fallback, hooks, versioned deps, and the world
-files. no network or root required. if it fails, the cat is sad.
+`--read-paconfig`, hosts, flatpak fallback, hooks, versioned deps, the world
+files, and the lua declarative config. no network or root required. if it fails, the cat is sad.
 
 # notes
+- lua configs are real lua code, not just data. only run `/nya/config.lua` and
+  decconfig files you trust. they can do anything nya can (including root stuff).
 - `--needed` and some other flags are parsed but not fully implemented. don't
   trust a flag just because it exists. check the code. please.
 - `aurfirst` is legacy and currently does nothing. use `PkgOrder`.
 - if you find a bug, fix it and add a test. that's the whole culture.
 
--# hire me cloudflare PLEASE.
--# what more do you want pleaseeee. 🥺
+hire me cloudflare PLEASE.
+what more do you want pleaseeee. 🥺

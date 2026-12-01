@@ -478,7 +478,7 @@ NYA_CONF="$ROOT/auto/nya.conf" $NYA config >/dev/null 2>&1 || true
 ok "first-use config generation"
 
 echo "== version/help =="
-$NYA --version | grep -q "6.0.4" || fail "--version"
+$NYA --version | grep -q "6.1.0" || fail "--version"
 $NYA --help | grep -q "nya install" || fail "--help"
 echo "ok: version/help"
 echo "== sync vs update =="
@@ -1105,5 +1105,53 @@ EOF
 	[ -f "$VT/old-dkms-paths.txt" ] || fail "upgrade did not trigger old-dkms Remove path hook"
 	grep -q "^usr/src/foo-1.0/dkms.conf$" "$VT/old-dkms-paths.txt" || fail "upgrade hook did not receive the old DKMS source path"
 	ok "upgrade hook removes old DKMS source"
+
+	echo "== lua declarative config =="
+	mkdir -p "$ROOT/fakebin" "$ROOT/root/nya/decconfig" "$ROOT/root/nya/services"
+	cat > "$ROOT/fakebin/systemctl" <<EOF
+#!/bin/sh
+echo "\$@" >> "$ROOT/systemctl.log"
+exit 0
+EOF
+	chmod +x "$ROOT/fakebin/systemctl"
+	cat > "$ROOT/root/nya/config.lua" <<'EOF'
+-- meow
+return {
+    packages = {
+        "liba",
+    },
+}
+EOF
+	cat > "$ROOT/root/nya/services/system.lua" <<'EOF'
+return {
+    "fake.service",
+}
+EOF
+	cat > "$ROOT/root/nya/decconfig/lua-test.lua" <<'EOF'
+return {
+    target = "/etc/lua-test.conf",
+    content = [[
+lua says meow
+]],
+    mode = "0640",
+}
+EOF
+	PATH="$ROOT/fakebin:$PATH" $NYA $CFGARG apply --noconfirm >/dev/null || fail "lua apply"
+	[ -f "$ROOT/root/etc/lua-test.conf" ] || fail "lua decconfig not written"
+	grep -q "lua says meow" "$ROOT/root/etc/lua-test.conf" || fail "lua decconfig content wrong"
+	[ "$(stat -c %a "$ROOT/root/etc/lua-test.conf")" = "640" ] || fail "lua decconfig mode wrong"
+	grep -q "enable --now fake.service" "$ROOT/systemctl.log" || fail "lua service not enabled"
+	ok "lua declarative config"
+
+	echo "== --makeconfig makes lua =="
+	PATH="$ROOT/fakebin:$PATH" $NYA $CFGARG --makeconfig >/dev/null || fail "--makeconfig"
+	grep -q "^return {" "$ROOT/root/nya/config.lua" || fail "--makeconfig did not write lua config"
+	grep -q "^return {" "$ROOT/root/nya/decconfig/example.lua" || fail "--makeconfig did not write lua decconfig example"
+	ok "--makeconfig makes lua"
+
+	echo "== --migrate-configs =="
+	PATH="$ROOT/fakebin:$PATH" $NYA $CFGARG --migrate-configs >/dev/null || fail "--migrate-configs"
+	[ -d "$ROOT/root/nya/decconfig/migrated" ] || fail "--migrate-configs did not create migrated dir"
+	ok "--migrate-configs"
 
 echo "ALL TESTS PASSED"
