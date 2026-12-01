@@ -1127,19 +1127,21 @@ return {
     "fake.service",
 }
 EOF
+	mkdir -p "$ROOT/root/etc"
+	printf 'old config\n' > "$ROOT/root/etc/lua-test.conf"
+	chmod 640 "$ROOT/root/etc/lua-test.conf"
 	cat > "$ROOT/root/nya/decconfig/lua-test.lua" <<'EOF'
 return {
     target = "/etc/lua-test.conf",
     content = [[
 lua says meow
 ]],
-    mode = "0640",
 }
 EOF
 	PATH="$ROOT/fakebin:$PATH" $NYA $CFGARG apply --noconfirm >/dev/null || fail "lua apply"
 	[ -f "$ROOT/root/etc/lua-test.conf" ] || fail "lua decconfig not written"
 	grep -q "lua says meow" "$ROOT/root/etc/lua-test.conf" || fail "lua decconfig content wrong"
-	[ "$(stat -c %a "$ROOT/root/etc/lua-test.conf")" = "640" ] || fail "lua decconfig mode wrong"
+	[ "$(stat -c %a "$ROOT/root/etc/lua-test.conf")" = "640" ] || fail "lua decconfig should preserve existing mode"
 	grep -q "enable --now fake.service" "$ROOT/systemctl.log" || fail "lua service not enabled"
 	ok "lua declarative config"
 

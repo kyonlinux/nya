@@ -34,8 +34,34 @@ $ doas make install
 ```
 
 `make install` asks whether you want the [i]mperative or [d]eclarative build
-(default is imperative if you just press enter). `makepkg` asks too when it has
-a terminal; set `NYA_VARIANT=imp` or `NYA_VARIANT=dec` for noninteractive builds.
+(default is imperative if you just press enter).
+
+`makepkg` asks **every fresh run** which flavor to build:
+
+```text
+build [i]mperative or [d]eclarative nya? [i]
+```
+
+the answer is exported into the fakeroot child so it only asks once per makepkg
+run, but it does not cache across runs. next `makepkg` will ask again.
+
+the output is one package, named for the choice:
+
+```text
+nya-imperative-6.1.0-1-x86_64.pkg.tar.zst
+nya-declarative-6.1.0-1-x86_64.pkg.tar.zst
+```
+
+for noninteractive builds, override it:
+
+```sh
+$ NYA_VARIANT=imp makepkg
+$ NYA_VARIANT=dec makepkg
+```
+
+the imperative package does not depend on lua; the declarative one does. they
+also `conflicts` with each other, so pacman won’t let both stay installed.
+`makepkg -si` installs the variant you chose, so it’s safe to use again.
 
 it installs to `/usr/local/bin/nya`. if you want a different place, use
 `DESTDIR` or copy the binary yourself. i won't tell anyone.
@@ -268,15 +294,15 @@ return {
     content = [[
 example content
 ]],
-    mode = "0644",
 }
 ```
 
 you can also return a list of those tables if you want one file to write several
-configs. `mode` is an octal string; if you use a number it is treated as raw mode
-bits. `uid` and `gid` are optional and preserve ownership for migrated user
-configs. old `.nya` declarative files are still read as a fallback, but new stuff
-should be `.lua`.
+configs. **mode and ownership are auto-managed**: if the target exists, nya keeps
+its current mode/uid/gid; if it does not exist, it uses `0644` and the parent
+directory’s owner. `mode`, `uid`, and `gid` are still accepted as optional
+overrides if you really want them. old `.nya` declarative files are still read as
+a fallback, but new stuff should be `.lua`.
 
 `nya --makeconfig` also does a **safe curated migration** of known system/user
 configs into `/nya/decconfig/migrated/`. you can run just the migration without

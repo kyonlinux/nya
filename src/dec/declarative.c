@@ -344,10 +344,33 @@ static void write_decconfig_target(config *c, const char *target, const char *co
 	} else {
 		snprintf(rooted, sizeof rooted, "%s", target);
 	}
+	struct stat st;
+	int exists = stat(rooted, &st) == 0;
+	if (mode == (mode_t)-1) mode = exists ? (st.st_mode & 07777) : 0644;
+	if (exists) {
+		if (uid < 0) uid = (long)st.st_uid;
+		if (gid < 0) gid = (long)st.st_gid;
+	}
 	char parent[4096];
 	snprintf(parent, sizeof parent, "%s", rooted);
 	char *slash = strrchr(parent, '/');
-	if (slash) { *slash = '\0'; make_dirs_go_brrr(parent, 0755); }
+	if (slash) *slash = '\0';
+	if (!exists && (uid < 0 || gid < 0)) {
+		char probe[4096];
+		snprintf(probe, sizeof probe, "%s", parent);
+		struct stat pst;
+		while (stat(probe, &pst) != 0) {
+			char *s2 = strrchr(probe, '/');
+			if (!s2) break;
+			if (s2 == probe) { probe[1] = '\0'; break; }
+			*s2 = '\0';
+		}
+		if (stat(probe, &pst) == 0) {
+			if (uid < 0) uid = (long)pst.st_uid;
+			if (gid < 0) gid = (long)pst.st_gid;
+		}
+	}
+	if (slash) make_dirs_go_brrr(parent, 0755);
 	if (spit_file(rooted, content ? content : "", clen, mode) == 0) {
 		if (uid >= 0 && gid >= 0) chown(rooted, (uid_t)uid, (gid_t)gid);
 		msg("wrote %s", rooted);
@@ -357,7 +380,7 @@ static void write_decconfig_target(config *c, const char *target, const char *co
 }
 
 static mode_t lua_decconfig_mode(lua_State *L, int idx) {
-	mode_t mode = 0444;
+	mode_t mode = (mode_t)-1;
 	idx = lua_stack_index(L, idx);
 	lua_getfield(L, idx, "mode");
 	if (lua_isstring(L, -1)) {
@@ -475,7 +498,7 @@ static void write_legacy_decconfig_file(config *c, const char *path) {
 				collecting = 0;
 				/* write accumulated content to target */
 				if (target[0]) {
-					mode_t m = mode[0] ? (mode_t)strtol(mode, NULL, 8) : 0444;
+					mode_t m = mode[0] ? (mode_t)strtol(mode, NULL, 8) : (mode_t)-1;
 					write_decconfig_target(c, target, content, (long)clen, m, -1, -1);
 				}
 				continue;
@@ -802,9 +825,6 @@ static int scan_one_config(config *c, const char *path, int *count) {
 	fprintf(f, ",\n    content = [%s[", eq);
 	fwrite(data, 1, (size_t)len, f);
 	fprintf(f, "]%s],\n", eq);
-	fprintf(f, "    mode = \"%04o\",\n", (unsigned)(st.st_mode & 07777));
-	fprintf(f, "    uid = %ld,\n", (long)st.st_uid);
-	fprintf(f, "    gid = %ld,\n", (long)st.st_gid);
 	fprintf(f, "}\n");
 	fclose(f);
 	mode_t lua_mode = (st.st_mode & S_IROTH) ? 0644 : 0600;
@@ -1061,7 +1081,6 @@ int make_conf_stuff(config *c) {	char nyadir[4096];
 			fprintf(e, "    content = [[\n");
 			fprintf(e, "example content\n");
 			fprintf(e, "]],\n");
-			fprintf(e, "    mode = \"0644\",\n");
 			fprintf(e, "}\n");
 			fclose(e);
 		}

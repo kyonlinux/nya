@@ -1,34 +1,52 @@
-pkgname=nya
+# keep makepkg's $srcdir away from ./src or it will eat the actual source :3
+if [[ -z ${BUILDDIR:-} || ${BUILDDIR} -ef ${startdir} ]]; then
+  BUILDDIR="$startdir/.makepkg-build"
+fi
+
+# ask every fresh makepkg run; export so the fakeroot re-exec doesn't ask again
+if [[ -n ${NYA_VARIANT:-} ]]; then
+  _nya_variant="$NYA_VARIANT"
+elif [[ -t 0 && -r /dev/tty ]]; then
+  printf 'build [i]mperative or [d]eclarative nya? [i] ' >/dev/tty
+  IFS= read -r _nya_variant </dev/tty
+else
+  _nya_variant=imp
+fi
+case "$_nya_variant" in
+  d|dec|declarative) _nya_variant=dec ;;
+  *) _nya_variant=imp ;;
+esac
+export NYA_VARIANT="$_nya_variant"
+
+if [[ $_nya_variant == dec ]]; then
+  _nya_pkg=declarative
+else
+  _nya_pkg=imperative
+fi
+
+pkgbase=nya
+pkgname="nya-$_nya_pkg"
 pkgver=6.1.0
 pkgrel=1
-pkgdesc="A pacman-compatible feature packed lightweight package manager written in C, with AUR, nix searching and flatpak support"
+pkgdesc="A pacman-compatible feature packed lightweight package manager written in C ($_nya_pkg build)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/adachiPPP/nya"
 license=('custom')
-depends=('curl' 'zlib' 'zstd' 'xz' 'lua')
-makedepends=('pkg-config')
+options=('!debug')
+depends=('curl' 'zlib' 'zstd' 'xz')
+if [[ $_nya_variant == dec ]]; then
+  depends+=('lua')
+  conflicts=('nya-imperative')
+else
+  conflicts=('nya-declarative')
+fi
+makedepends=('pkg-config' 'lua')
 source=()
 sha256sums=()
 
-choose_variant() {
-  local v="${NYA_VARIANT:-}"
-  if [ -z "$v" ]; then
-    if [ -t 0 ] && [ -r /dev/tty ]; then
-      printf 'build [i]mperative or [d]eclarative nya? [i] ' >/dev/tty
-      IFS= read -r v </dev/tty
-    fi
-  fi
-  case "$v" in
-    d|dec|declarative) printf 'dec\n' ;;
-    *) printf 'imp\n' ;;
-  esac
-}
-
 build() {
   cd "$startdir"
-  v=$(choose_variant)
-  printf '%s\n' "$v" > .nya-variant
-  make VARIANT="$v"
+  make VARIANT="$_nya_variant" BIN="build/nya-$_nya_variant"
 }
 
 check() {
@@ -38,7 +56,5 @@ check() {
 
 package() {
   cd "$startdir"
-  v=$(cat .nya-variant 2>/dev/null || printf 'imp')
-  make VARIANT="$v"
-  install -Dm755 nya "$pkgdir/usr/bin/nya"
+  install -Dm755 "build/nya-$_nya_variant" "$pkgdir/usr/bin/nya"
 }
