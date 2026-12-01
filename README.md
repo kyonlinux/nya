@@ -246,11 +246,10 @@ remove/upgrade/`-U`, deps, scriptlets, `.pacnew`/`.pacsave`, db format,
 files. no network or root required. if it fails, the cat is sad.
 
 # notes
-- the source is full of `//` comments now. yes, even the weird parts. mrrp.
 - `--needed` and some other flags are parsed but not fully implemented. don't
-  trust a flag just because it exists. check the code.
+  trust a flag just because it exists. check the code. please.
 - `aurfirst` is legacy and currently does nothing. use `PkgOrder`.
 - if you find a bug, fix it and add a test. that's the whole culture.
 
-hire me cloudflare PLEASE. i can write C, package managers, and cat memes.
-what more do you want. 🥺
+-# hire me cloudflare PLEASE.
+-# what more do you want pleaseeee. 🥺
