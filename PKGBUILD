@@ -26,7 +26,7 @@ fi
 
 pkgbase=nya
 pkgname="nya-$_nya_pkg"
-pkgver=6.1.0
+pkgver=6.2.0
 pkgrel=1
 pkgdesc="A pacman-compatible feature packed lightweight package manager written in C ($_nya_pkg build)"
 arch=('x86_64' 'aarch64')

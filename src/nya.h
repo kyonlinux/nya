@@ -24,7 +24,7 @@
 #include <sys/file.h>
 #include <strings.h>
 
-#define NYA_VERSION "6.1.0"
+#define NYA_VERSION "6.2.0"
 
 // meow_list is a growable array of strings. the cat's toy box.
 typedef struct {

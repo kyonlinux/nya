@@ -48,8 +48,8 @@ run, but it does not cache across runs. next `makepkg` will ask again.
 the output is one package, named for the choice:
 
 ```text
-nya-imperative-6.1.0-1-x86_64.pkg.tar.zst
-nya-declarative-6.1.0-1-x86_64.pkg.tar.zst
+nya-imperative-6.2.0-1-x86_64.pkg.tar.zst
+nya-declarative-6.2.0-1-x86_64.pkg.tar.zst
 ```
 
 for noninteractive builds, override it:
@@ -127,6 +127,22 @@ $ doas nya -Syu
 $ doas nya -U ./myapp.pkg.tar.zst
 $ doas nya install https://example.com/myapp.pkg.tar.zst # yes, urls work too
 ```
+
+apk-ish verbs are also here:
+
+```sh
+$ doas nya add firefox           # same as install
+$ doas nya del firefox           # same as remove
+$ doas nya fetch firefox         # download only
+$ nya fix                        # check installed files
+$ nya audit                      # deeper checksum check
+$ nya policy firefox             # same as info
+$ nya apk add firefox            # apk namespace version
+$ nya apk update                 # refresh databases only, like apk
+$ doas nya apk upgrade           # full upgrade
+```
+
+`nya update` is still the full upgrade. `nya apk update` is refresh-only.
 
 common options: `--noconfirm`, `--needed`, `--asdeps`, `--overwrite`,
 `--root <dir>`, `--dbpath <path>`, `--cachedir <dir>`, `--ignore=pkg`,

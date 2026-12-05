@@ -13,6 +13,7 @@ typedef struct {
 	int noconfirm;
 	int overwrite;
 	int prune;
+	int apk;
 	const char *config_path;
 	const char *root_ov;
 	const char *dbpath_ov;
@@ -47,6 +48,8 @@ static void show_help(void) {
 	printf("  nya host install|remove|update <name>...   build & install/update from nya-hosts git repos\n");
 	printf("  nya --readpkg                 scan installed packages and save to /nya/world\n");
 	printf("  nya --remove-unneeded         remove packages not in /nya/world (with prompt)\n");
+	printf("  nya apk add|del|update|upgrade|search|info|list|fetch|fix|audit|policy ...   apk-style verbs\n");
+	printf("  nya add|del|fetch|fix|audit|policy ...   apk-ish aliases without the apk prefix\n");
 	printf("\ninstall fallback order (set via PkgOrder, default: repos hosts aur nix flatpak):\n");
 	printf("  nya --save pkgorder \"repos hosts aur nix flatpak\"\n");
 	printf("\nsearch sources in 'nya search': searchaur = true, searchnix = true, searchflatpak = true, searchhost = true\n");
@@ -104,6 +107,9 @@ static int parse_long_thing(meow_cli *cl, const char *arg, int *i, int argc, cha
 	}
 	if (strcmp(arg, "--noconfirm") == 0) {
 		cl->noconfirm = 1;
+		return 0;
+	}
+	if (strcmp(arg, "--no-cache") == 0 || strcmp(arg, "--no-progress") == 0) {
 		return 0;
 	}
 	if (strcmp(arg, "--needed") == 0) return 0;
@@ -348,6 +354,35 @@ static int parse_short_thing(meow_cli *cl, const char *arg, int *i, int argc, ch
 }
 
 static int english_command(meow_cli *cl, const char *w) {
+	// a pigeon is watching me through the window.
+	if (strcmp(w, "add") == 0) {
+		cl->op = 'S';
+		return 0;
+	}
+	if (strcmp(w, "del") == 0 || strcmp(w, "delete") == 0) {
+		cl->op = 'R';
+		return 0;
+	}
+	if (strcmp(w, "fetch") == 0) {
+		cl->op = 'S';
+		cl->w = 1;
+		return 0;
+	}
+	if (strcmp(w, "fix") == 0) {
+		cl->op = 'Q';
+		cl->k = 1;
+		return 0;
+	}
+	if (strcmp(w, "audit") == 0) {
+		cl->op = 'Q';
+		cl->k = 2;
+		return 0;
+	}
+	if (strcmp(w, "policy") == 0) {
+		cl->op = 'S';
+		cl->i = 1;
+		return 0;
+	}
 	if (strcmp(w, "install") == 0) {
 		cl->op = 'S';
 		return 0;
@@ -369,8 +404,10 @@ static int english_command(meow_cli *cl, const char *w) {
 	if (strcmp(w, "update") == 0) {
 		cl->op = 'S';
 		cl->y = 1;
-		cl->u = 1;
-		cl->aurup = 1;
+		if (!cl->apk) {
+			cl->u = 1;
+			cl->aurup = 1;
+		}
 		return 0;
 	}
 	if (strcmp(w, "upgrade") == 0) {
@@ -626,8 +663,12 @@ int nya_main(int argc, char **argv) {
 	if (argc >= 2 && strcmp(argv[1], "-fp") == 0) {
 		return run_flatpak(argc - 2, argv + 2);
 	}
+	const char *prog = strrchr(argv[0], '/');
+	prog = prog ? prog + 1 : argv[0];
+	int apk_mode = strcmp(prog, "apk") == 0;
 	meow_cli cl;
 	memset(&cl, 0, sizeof cl);
+	cl.apk = apk_mode;
 	int i;
 	for (i = 1; i < argc; i++) {
 		const char *arg = argv[i];
@@ -651,6 +692,10 @@ int nya_main(int argc, char **argv) {
 			continue;
 		}
 		if (cl.op == 0 && cl.targets.n == 0) {
+			if (!cl.apk && strcmp(arg, "apk") == 0) {
+				cl.apk = 1;
+				continue;
+			}
 			if (english_command(&cl, arg) == 0) {
 				if (cl.op == 'n' || cl.op == 'a' || cl.op == 'f' || cl.op == 'H' || cl.op == 'D') {
 					if (i + 1 < argc && argv[i + 1][0] != '-' &&

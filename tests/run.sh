@@ -478,7 +478,7 @@ NYA_CONF="$ROOT/auto/nya.conf" $NYA config >/dev/null 2>&1 || true
 ok "first-use config generation"
 
 echo "== version/help =="
-$NYA --version | grep -q "6.1.0" || fail "--version"
+$NYA --version | grep -q "6.2.0" || fail "--version"
 $NYA --help | grep -q "nya install" || fail "--help"
 echo "ok: version/help"
 echo "== sync vs update =="
@@ -1155,5 +1155,15 @@ EOF
 	PATH="$ROOT/fakebin:$PATH" $NYA $CFGARG --migrate-configs >/dev/null || fail "--migrate-configs"
 	[ -d "$ROOT/root/nya/decconfig/migrated" ] || fail "--migrate-configs did not create migrated dir"
 	ok "--migrate-configs"
+
+	echo "== apk-style verbs =="
+	$NYA $CFGARG apk search hello | grep -q "extra/hello" || fail "apk search"
+	out=$($NYA $CFGARG add 2>&1) && fail "add without target should fail"
+	echo "$out" | grep -q "no targets specified" || fail "add alias"
+	out=$($NYA $CFGARG del 2>&1) && fail "del without target should fail"
+	echo "$out" | grep -q "no targets specified" || fail "del alias"
+	out=$($NYA $CFGARG fetch 2>&1) && fail "fetch without target should fail"
+	echo "$out" | grep -q "no targets specified" || fail "fetch alias"
+	ok "apk-style verbs"
 
 echo "ALL TESTS PASSED"
