@@ -19,6 +19,7 @@ typedef struct {
 	const char *dbpath_ov;
 	const char *cachedir_ov;
 	const char *word;
+	const char *output;
 	const char *save_key;
 	const char *save_val;
 	meow_list targets;
@@ -33,6 +34,7 @@ static void show_help(void) {
 	printf("  nya install <pkg>...          install packages (same as -S)\n");
 	printf("  nya remove <pkg>...           remove packages (same as -R)\n");
 	printf("  nya search <term>...          search repos + AUR/nix/flatpak when enabled (same as -Ss)\n");
+	printf("  nya fetch <pkg>...            download package files to ./ (or -o/--output <dir>)\n");
 	printf("  nya sync                      synchronize package databases (same as -Sy)\n");
 	printf("  nya update                    full system upgrade (sync + pacman + AUR + hosts + flatpak)\n");
 	printf("  nya upgrade                   full system upgrade (same as update)\n");
@@ -72,6 +74,7 @@ static void show_help(void) {
 	printf("\noptions:\n");
 	printf("  --noconfirm    --needed    --asdeps    --overwrite    --clean    --prune\n");
 	printf("  --config <path> --root <dir> --dbpath <path> --cachedir <dir>\n");
+	printf("  -o <dir> / --output <dir>     download destination for fetch\n");
 	printf("  --color --nocolor --verbose --quiet --help --version\n");
 	printf("  --user                  user-local install mode (~/.local/bin, ONLY for applications NOT things that should be ran as root)\n");
 	printf("\nconfig options (set via nya --save <key> <value>):\n");
@@ -245,6 +248,15 @@ static int parse_long_thing(meow_cli *cl, const char *arg, int *i, int argc, cha
 		cl->u = 1;
 		return 0;
 	}
+	if (strcmp(arg, "--output") == 0) {
+		if (*i + 1 >= argc) return -1;
+		cl->output = argv[++(*i)];
+		return 0;
+	}
+	if (strncmp(arg, "--output=", 9) == 0) {
+		cl->output = arg + 9;
+		return 0;
+	}
 	if (strncmp(arg, "--config=", 9) == 0) {
 		cl->config_path = arg + 9;
 		return 0;
@@ -316,7 +328,20 @@ static int parse_short_thing(meow_cli *cl, const char *arg, int *i, int argc, ch
 		case 'i': cl->i++; break;
 		case 'l': cl->l = 1; break;
 		case 'k': cl->k++; break;
-		case 'o': cl->o = 1; break;
+		case 'o':
+			if (cl->op == 'S' && cl->w) {
+				const char *val;
+				if (p[1]) {
+					val = p + 1;
+					p += strlen(p) - 1;
+				} else {
+					if (*i + 1 >= argc) return -1;
+					val = argv[++(*i)];
+					p += strlen(p) - 1;
+				}
+				cl->output = val;
+			} else cl->o = 1;
+			break;
 		case 'q': cl->q = 1; break;
 		case 'w': cl->w = 1; break;
 		case 'n': cl->n = 1; break;
@@ -366,6 +391,7 @@ static int english_command(meow_cli *cl, const char *w) {
 	if (strcmp(w, "fetch") == 0) {
 		cl->op = 'S';
 		cl->w = 1;
+		if (!cl->output) cl->output = ".";
 		return 0;
 	}
 	if (strcmp(w, "fix") == 0) {
@@ -913,7 +939,7 @@ int nya_main(int argc, char **argv) {
 	if (!g_tiny_user_mode && geteuid() != 0 && strcmp(c->rootdir, "/") == 0) {
 		int need_root = 0;
 		if (cl.op == 'R' || cl.op == 'U') need_root = 1;
-		else if (cl.op == 'S') need_root = cl.y || cl.u || cl.cclean > 0 || (cl.targets.n > 0 && !cl.s && cl.i == 0);
+		else if (cl.op == 'S') need_root = cl.y || cl.u || cl.cclean > 0 || (cl.targets.n > 0 && !cl.s && !cl.w && cl.i == 0);
 		else if (cl.op == 'a' && cl.word && strcmp(cl.word, "install") == 0) need_root = 1;
 		else if (cl.op == 'H' && cl.word && strcmp(cl.word, "install") == 0) need_root = 1;
 #ifdef NYA_DECLARATIVE
@@ -1165,7 +1191,26 @@ int nya_main(int argc, char **argv) {
 			break;
 		}
 		if (cl.w) {
-			if (prepare_txn_thing(c, &t) != 0 || download_txn_things(c, &t) != 0) {
+			if (prepare_txn_thing(c, &t) != 0) {
+				free_txn_thing(&t);
+				rc = 1;
+				break;
+			}
+			int frc;
+			if (cl.output) {
+				/* fetch drops archives in the requested directory instead
+				 * of the configured package cache. */
+				meow_list saved_cache = c->cachedirs;
+				memset(&c->cachedirs, 0, sizeof c->cachedirs);
+				meow_list_add(&c->cachedirs, cl.output);
+				frc = download_txn_things(c, &t);
+				if (frc == 0) frc = copy_local_txn_packages(&t, cl.output);
+				meow_list_free(&c->cachedirs);
+				c->cachedirs = saved_cache;
+			} else {
+				frc = download_txn_things(c, &t);
+			}
+			if (frc != 0) {
 				free_txn_thing(&t);
 				rc = 1;
 				break;

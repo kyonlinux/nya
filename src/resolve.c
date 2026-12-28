@@ -182,6 +182,38 @@ static pkg *find_sync_provider_versioned(const char *name, const dep_thing *dep)
 	return NULL;
 }
 
+/* A dependency that isn't in any sync DB may still live in the AUR. Build it
+ * straight into the current transaction so the rest of the dependency walk
+ * sees it like any other queued package. The in-progress guard stops a
+ * repo <-> AUR dependency cycle from building the same package forever. */
+static meow_list g_aur_dep_in_progress;
+
+static void pop_aur_dep_guard(const char *name) {
+	int i;
+	for (i = 0; i < g_aur_dep_in_progress.n; i++) {
+		if (strcmp(g_aur_dep_in_progress.v[i], name) == 0) {
+			free(g_aur_dep_in_progress.v[i]);
+			g_aur_dep_in_progress.v[i] = g_aur_dep_in_progress.v[g_aur_dep_in_progress.n - 1];
+			g_aur_dep_in_progress.n--;
+			return;
+		}
+	}
+}
+
+static int try_aur_dep(config *c, const dep_thing *dep, meow_txn *t) {
+	if (!c->aur || !dep->name || !*dep->name) return -1;
+	if (meow_list_has(&g_aur_dep_in_progress, dep->name)) return -1;
+	meow_list_add(&g_aur_dep_in_progress, dep->name);
+	int before = t->nadd;
+	int rc = build_install_aur(c, dep->name, t);
+	pop_aur_dep_guard(dep->name);
+	if (rc != 0 || t->nadd <= before) return -1;
+	pkg *p = t->add[t->nadd - 1];
+	p->is_dep = 1;
+	p->reason = 1;
+	return 0;
+}
+
 static int is_ignored(config *c, pkg *p) {
 	int i;
 	for (i = 0; i < c->ignorepkg.n; i++) {
@@ -415,6 +447,10 @@ int plan_install(config *c, const char **targets, int ntargets, meow_txn *t, meo
 			}
 			pkg *prov = find_sync_provider(&dep);
 			if (!prov) {
+				if (try_aur_dep(c, &dep, t) == 0) {
+					free_dep_thing(&dep);
+					continue;
+				}
 				error("unable to satisfy dependency '%s' required by %s", p->depends.v[di], p->name);
 				free_dep_thing(&dep);
 				return -1;
@@ -643,6 +679,10 @@ int prepare_txn_thing(config *c, meow_txn *t) {
 			}
 			pkg *prov = find_sync_provider(&dep);
 			if (!prov) {
+				if (try_aur_dep(c, &dep, t) == 0) {
+					free_dep_thing(&dep);
+					continue;
+				}
 				error("unable to satisfy dependency '%s' required by %s", p->depends.v[di], p->name);
 				free_dep_thing(&dep);
 				return -1;

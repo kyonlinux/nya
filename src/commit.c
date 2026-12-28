@@ -624,6 +624,58 @@ int download_txn_things(config *c, meow_txn *t) {
 	return rc;
 }
 
+// fetch can pull in already-local archives (cached AUR builds, file/URL
+// targets); drop copies of those next to the downloaded repo packages.
+int copy_local_txn_packages(meow_txn *t, const char *outdir) {
+	if (!outdir || !*outdir) return 0;
+	make_dirs_go_brrr(outdir, 0755);
+	char buf[65536];
+	int i;
+	for (i = 0; i < t->nadd; i++) {
+		pkg *p = t->add[i];
+		if (!p->filename || !*p->filename) continue;
+		if (p->filename[0] != '/' && !begins_with(p->filename, "./")) continue;
+		const char *src = begins_with(p->filename, "file://") ? p->filename + 7 : p->filename;
+		const char *slash = strrchr(src, '/');
+		const char *base = slash ? slash + 1 : src;
+		if (!base || !*base) continue;
+		char dst[9000];
+		if (snprintf(dst, sizeof dst, "%s/%s", outdir, base) >= (int)sizeof dst) {
+			error("output path too long for %s", base);
+			return -1;
+		}
+		if (strcmp(src, dst) == 0) continue;
+		struct stat a, b;
+		if (stat(src, &a) == 0 && stat(dst, &b) == 0 &&
+		    a.st_dev == b.st_dev && a.st_ino == b.st_ino) continue;
+		FILE *in = fopen(src, "rb");
+		if (!in) {
+			error("failed to read %s", src);
+			return -1;
+		}
+		FILE *out = fopen(dst, "wb");
+		if (!out) {
+			fclose(in);
+			error("failed to write %s", dst);
+			return -1;
+		}
+		size_t n;
+		while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+			if (fwrite(buf, 1, n, out) != n) break;
+		}
+		int bad = ferror(in) || ferror(out);
+		fclose(in);
+		if (fclose(out) != 0) bad = 1;
+		if (bad) {
+			unlink(dst);
+			error("failed to copy %s to %s", src, dst);
+			return -1;
+		}
+		msg("fetched %s", dst);
+	}
+	return 0;
+}
+
 static void format_summary_line(const char *label, long long bytes, char *out, size_t n) {
 	char sz[64];
 	pretty_bytes(bytes, sz, sizeof sz);

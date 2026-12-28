@@ -478,7 +478,7 @@ NYA_CONF="$ROOT/auto/nya.conf" $NYA config >/dev/null 2>&1 || true
 ok "first-use config generation"
 
 echo "== version/help =="
-$NYA --version | grep -q "6.2.0" || fail "--version"
+$NYA --version | grep -q "6.3.0" || fail "--version"
 $NYA --help | grep -q "nya install" || fail "--help"
 echo "ok: version/help"
 echo "== sync vs update =="
@@ -1165,5 +1165,19 @@ EOF
 	out=$($NYA $CFGARG fetch 2>&1) && fail "fetch without target should fail"
 	echo "$out" | grep -q "no targets specified" || fail "fetch alias"
 	ok "apk-style verbs"
+
+	echo "== fetch to ./ by default and -o/--output =="
+	NYA_ABS="$(cd "$(dirname "$NYA")" && pwd)/$(basename "$NYA")"
+	mkdir -p "$ROOT/fetchcwd" "$ROOT/fetchout"
+	( cd "$ROOT/fetchcwd" && "$NYA_ABS" $CFGARG fetch hello ) >/dev/null || fail "fetch hello"
+	set -- "$ROOT/fetchcwd"/hello-*.pkg.tar.zst
+	[ -f "$1" ] || fail "fetch should default to ./"
+	( cd "$ROOT/fetchcwd" && "$NYA_ABS" $CFGARG fetch hello -o "$ROOT/fetchout" ) >/dev/null || fail "fetch -o"
+	set -- "$ROOT/fetchout"/hello-*.pkg.tar.zst
+	[ -f "$1" ] || fail "fetch -o should write to dir"
+	( cd "$ROOT/fetchcwd" && "$NYA_ABS" $CFGARG fetch hello "--output=$ROOT/fetchout" ) >/dev/null || fail "fetch --output="
+	set -- "$ROOT/fetchout"/hello-*.pkg.tar.zst
+	[ -f "$1" ] || fail "fetch --output= should write to dir"
+	ok "fetch output dir"
 
 echo "ALL TESTS PASSED"

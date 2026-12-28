@@ -48,8 +48,8 @@ run, but it does not cache across runs. next `makepkg` will ask again.
 the output is one package, named for the choice:
 
 ```text
-nya-imperative-6.2.0-1-x86_64.pkg.tar.zst
-nya-declarative-6.2.0-1-x86_64.pkg.tar.zst
+nya-imperative-6.3.0-1-x86_64.pkg.tar.zst
+nya-declarative-6.3.0-1-x86_64.pkg.tar.zst
 ```
 
 for noninteractive builds, override it:
@@ -133,7 +133,8 @@ apk-ish verbs are also here:
 ```sh
 $ doas nya add firefox           # same as install
 $ doas nya del firefox           # same as remove
-$ doas nya fetch firefox         # download only
+$ nya fetch firefox              # download package files to ./ (no root needed)
+$ nya fetch firefox -o ~/pkgs    # ...or to another dir (--output works too)
 $ nya fix                        # check installed files
 $ nya audit                      # deeper checksum check
 $ nya policy firefox             # same as info
@@ -175,6 +176,10 @@ $ nya aur info yay
 $ doas nya aur install yay
 $ doas nya install some-aur-only-name # falls back to hosts then aur
 ```
+
+the same fallback applies to dependencies: if a dependency isn't in any of the
+sync repos, nya looks it up in the AUR and builds it into the same transaction
+(only when `aur = true`).
 
 AUR packages are built with `makepkg` (install `base-devel`). nya runs makepkg as
 your user, not as root, because makepkg is a diva and will refuse otherwise. the
